@@ -166,8 +166,9 @@ void oom_ok_locked() {               // a later commit worked: whatever ends the
     g_oom_hinted = false;
 }
 
-// Commits the kLazy pages in [p0, p1) (page numbers of the section; g_heap_mu held). False if one could not be committed.
-bool lazy_commit_locked(uint64_t p0, uint64_t p1) {
+// Commits the kLazy pages in [p0, p1) (page numbers of the section; g_heap_mu held). False if one could not be committed (*err: the
+// VirtualAlloc error).
+bool lazy_commit_locked(uint64_t p0, uint64_t p1, DWORD* err = nullptr) {
     if (!g_lazy) return true;
     p1 = std::min<uint64_t>(p1, g_heap_cls.size());
     for (uint64_t p = p0; p < p1;) {
@@ -179,6 +180,7 @@ bool lazy_commit_locked(uint64_t p0, uint64_t p1) {
             NXLOG_E(kTag, "lazy commit [%llx, +%llx): VirtualAlloc failed, error %lu", static_cast<unsigned long long>(p * kPage),
                     static_cast<unsigned long long>((q - p) * kPage), static_cast<unsigned long>(e));
             oom_failed_locked(e);
+            if (err) *err = e;
             return false;
         }
         oom_ok_locked();
@@ -192,9 +194,9 @@ bool lazy_commit_locked(uint64_t p0, uint64_t p1) {
     return true;
 }
 // The whole 2 MiB granules around [p0, p1).
-bool lazy_commit_granules_locked(uint64_t p0, uint64_t p1) {
+bool lazy_commit_granules_locked(uint64_t p0, uint64_t p1, DWORD* err = nullptr) {
     constexpr uint64_t kGranPages = (2ull << 20) / kPage;
-    return lazy_commit_locked(p0 & ~(kGranPages - 1), (p1 + kGranPages - 1) & ~(kGranPages - 1));
+    return lazy_commit_locked(p0 & ~(kGranPages - 1), (p1 + kGranPages - 1) & ~(kGranPages - 1), err);
 }
 
 // First touch of a kLazy page from any thread: commit its granule and run the access again. Nothing in this file touches guest memory
@@ -205,19 +207,32 @@ bool lazy_try(uint64_t a) {
         const uint64_t p = (a - kHeapBase) / kPage;
         if (p >= g_heap_cls.size() || reinterpret_cast<const volatile uint8_t*>(g_heap_cls.data())[p] != kLazy) return false;
     }
-    std::lock_guard lk(g_heap_mu);
-    if (a - kHeapBase >= g_heap_size) return false;
-    const uint64_t p = (a - kHeapBase) / kPage;
-    // Another thread's first touch of the same granule committed it while this one waited for the lock: the access can run again. (Once
-    // only: the retried access finds the page committed, and a fault on it after that is not a lazy one.)
-    if (g_heap_cls[p] == 3 && bit_test(p)) {
-        g_lazy_raced.fetch_add(1, std::memory_order_relaxed);
-        return true;
+    // Out of commit: wait and try again, up to 10 s, as heap_commit does at boot (the page file grows, other programs give memory back),
+    // with the lock released while waiting. Without this, lazy commit turned a low-memory moment mid-play into a crash that the
+    // up-front commit would have waited out (kernel/memory review 2026-11-28).
+    for (int attempt = 0;; ++attempt) {
+        DWORD e = 0;
+        {
+            std::lock_guard lk(g_heap_mu);
+            if (a - kHeapBase >= g_heap_size) return false;
+            const uint64_t p = (a - kHeapBase) / kPage;
+            // Another thread's first touch of the same granule committed it while this one waited for the lock: the access can run again.
+            // (Once only: the retried access finds the page committed, and a fault on it after that is not a lazy one.)
+            if (g_heap_cls[p] == 3 && bit_test(p)) {
+                g_lazy_raced.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+            if (g_heap_cls[p] != kLazy) return false;   // a real fault (or the write tracker's): not ours
+            if (lazy_commit_granules_locked(p, p + 1, &e)) {
+                g_lazy_faults.fetch_add(1, std::memory_order_relaxed);
+                if (attempt) NXLOG_I(kTag, "lazy commit: committed after %d retries", attempt);
+                return true;
+            }
+        }
+        if (!out_of_commit(e) || attempt >= 40) return false;
+        if (attempt == 0) NXLOG_W(kTag, "lazy commit: the system is out of commit (error %lu); waiting up to 10 s", static_cast<unsigned long>(e));
+        Sleep(250);
     }
-    if (g_heap_cls[p] != kLazy) return false;   // a real fault (or the write tracker's): not ours
-    if (!lazy_commit_granules_locked(p, p + 1)) return false;
-    g_lazy_faults.fetch_add(1, std::memory_order_relaxed);
-    return true;
 }
 // The vectored handler. Until the write tracker installs its own handler (the first pool copy or the texture heap's region; that one
 // asks lazy_try first and then handles a page that became read-write meanwhile itself), this is the only one: a thread that faulted on a

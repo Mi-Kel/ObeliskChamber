@@ -14,6 +14,7 @@
 #include <tuple>
 #include <condition_variable>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -213,7 +214,14 @@ bool save_cache() {
         VkResult r = VK_INCOMPLETE;
         for (int attempt = 0; attempt < 4 && r == VK_INCOMPLETE; ++attempt) {
             n += n / 4 + 4096;                    // room for what compiles add meanwhile
-            data.resize(n);
+            try {
+                data.resize(n);
+            } catch (const std::bad_alloc&) {     // no room for the copy (VIctory's #2007: 2.65 GB on an NVIDIA laptop): skip this save
+                NXLOG_W(kTag, "pipeline cache: no memory for a %.0f MB copy of it; the save is skipped and tried again later",
+                        static_cast<double>(n) / 1048576.0);
+                data = std::vector<char>();
+                return failed();
+            }
             r = vkGetPipelineCacheData(vkdev(), g_cache, &n, data.data());   // n becomes the size written
         }
         if (r != VK_SUCCESS) {
@@ -235,6 +243,7 @@ bool save_cache() {
         std::filesystem::remove(g_cache_path, ec);
         std::filesystem::rename(tmp, g_cache_path, ec);
     }
+    if (!ec && n >= (64u << 20)) NXLOG_I(kTag, "pipeline cache: saved, %.0f MB", static_cast<double>(n) / 1048576.0);
     return ec ? failed() : true;
 }
 

@@ -383,7 +383,10 @@ class Fn:
                     return SET(rt, 1, '__atomic_load_n((uint%d_t *)(uintptr_t)%s, __ATOMIC_ACQUIRE)' % (nb, XS(rn)))
                 return '__atomic_store_n((uint%d_t *)(uintptr_t)%s, (uint%d_t)%s, __ATOMIC_SEQ_CST);' % (nb, XS(rn), nb, R(rt, size == 3))
             if load:                                     # ldxr / ldaxr: remember address and value
-                return '{ uint64_t a = %s; c->ex_addr = a; c->ex_val = rd%d(a); %s }' % (XS(rn), nb, SET(rt, 1, 'c->ex_val'))
+                # An acquire load, as tier 2's nx::ldxr: free on x86, but a plain read let the compiler move the critical section's
+                # loads above it (code review 2026-11-28). Exclusive accesses are naturally aligned.
+                return ('{ uint64_t a = %s; c->ex_addr = a; c->ex_val = __atomic_load_n((uint%d_t *)(uintptr_t)a, __ATOMIC_ACQUIRE); %s }'
+                        % (XS(rn), nb, SET(rt, 1, 'c->ex_val')))
             # stxr / stlxr: succeeds only if the value is still the one loaded (compare-and-swap)
             return SET(rs, 0, 'stx%d(c, %s, %s)' % (nb, XS(rn), R(rt, size == 3)))
         if bits(w, 31, 31) == 0 and bits(w, 29, 24) in (0x0c, 0x0d):   # AdvSIMD structure load/store

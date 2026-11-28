@@ -3091,8 +3091,11 @@ void push_set0(VkPipelineBindPoint bp, const ProgLayout& pl, std::vector<VkWrite
     vkCmdPushDescriptorSetKHR(F->cb, bp, pl.layout, 0, static_cast<uint32_t>(ps.changed.size()), ps.changed.data());
 }
 
-void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
+// false: a set the layout needs could not be made (descriptor pool exhausted): the caller skips the draw or dispatch rather than
+// running it with whatever sets an earlier layout left bound
+bool bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
     VkDescriptorSet ds[kPoolSet + 1] = {};
+    bool ok = true;
     if (g_push_stack.size() <= g_bind_depth) g_push_stack.push_back(std::make_unique<PushSet0>());
     PushSet0& push0 = *g_push_stack[g_bind_depth];
     struct Depth { Depth() { ++g_bind_depth; } ~Depth() { --g_bind_depth; } } depth;
@@ -3108,9 +3111,15 @@ void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
             push0.binfo.swap(g_push0.binfo);
             push0.ready = true;
             g_push0.ready = false;
+        } else if (!ds[set]) {
+            ok = false;
         }
     }
-    if (pl.has_set[kPoolSet]) ds[kPoolSet] = pool_set(S.tpool.get(), S.spool.get(), *F);   // the texture and sampler pools as arrays (nvn_pipeline.cpp)
+    if (pl.has_set[kPoolSet]) {
+        ds[kPoolSet] = pool_set(S.tpool.get(), S.spool.get(), *F);   // the texture and sampler pools as arrays (nvn_pipeline.cpp)
+        if (!ds[kPoolSet]) ok = false;
+    }
+    if (!ok) return false;
     if (push0.ready && !push0.writes.empty()) {   // a push of no writes is not allowed
         push_set0(bp, pl, push0.writes);
         push0.ready = false;
@@ -3123,6 +3132,7 @@ void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
         vkCmdBindDescriptorSets(F->cb, bp, pl.layout, i, j - i, ds + i, 0, nullptr);
         i = j;
     }
+    return true;
 }
 
 // ---- draws -------------------------------------------------------------------------------------------------------------------
@@ -3963,7 +3973,10 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     }
     if (g_dirty & kDesc) {
         support_for_draw(*pl, false);
-        bind_sets(*pl, VK_PIPELINE_BIND_POINT_GRAPHICS);
+        if (!bind_sets(*pl, VK_PIPELINE_BIND_POINT_GRAPHICS)) {   // kDesc stays dirty: the next draw tries again
+            NVN_LOG_ONCE("draw-no-set", "a descriptor set could not be allocated: the draw is skipped");
+            return false;
+        }
         g_sets_pl = pl;
         g_sets_cb = F->cb;
     }
@@ -5333,7 +5346,13 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
             if (indirect) NVN_LOG_ONCE("cs-c0-indirect", "indirect dispatch of an NVN2 compute shader that reads c[0]: its work-group counts there read 0");
         }
     }
-    bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE);
+    if (!bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE)) {
+        NVN_LOG_ONCE("dispatch-no-set", "a descriptor set could not be allocated: the dispatch is skipped");
+        g_int_pl = nullptr;
+        g_cs_c0 = UploadAlloc();
+        g_dirty = kAllDirty;
+        return;
+    }
     g_int_pl = nullptr;
     if (g_sh_copied && narrow_shadow_barriers_on()) {
         scoped_barrier(F->cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,

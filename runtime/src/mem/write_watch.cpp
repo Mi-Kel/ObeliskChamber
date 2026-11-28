@@ -310,6 +310,10 @@ void release_ahead(Region* r, uint64_t page, uint64_t want) {
         r->written[w].fetch_or(b, std::memory_order_acq_rel);
     }
     if (q == first) return;
+    // Before the pages open, as release_page does: a writer to an opened page makes no fault, so a check of any_written in the gap
+    // after the VirtualProtect would skip these pages until its next poll (review 2026-11-28; same class as VIctory's #2239).
+    // If the VirtualProtect fails the flag costs one extra scan.
+    r->any_written.store(true, std::memory_order_release);
     DWORD was = 0;
     if (!VirtualProtect(reinterpret_cast<void*>(lo), static_cast<SIZE_T>((q - first) * kPage), PAGE_READWRITE, &was)) {
         for (uint64_t k = first; k < q; ++k) {      // still read-only: armed again (their written bits only cost a copy)
@@ -319,7 +323,6 @@ void release_ahead(Region* r, uint64_t page, uint64_t want) {
         return;
     }
     for (uint64_t k = first; k < q; ++k) r->releasing[k].fetch_sub(1, std::memory_order_seq_cst);
-    r->any_written.store(true, std::memory_order_release);
     g_coalesced.fetch_add(q - first, std::memory_order_relaxed);
 }
 
