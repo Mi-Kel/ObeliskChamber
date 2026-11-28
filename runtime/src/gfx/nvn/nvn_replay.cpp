@@ -3093,6 +3093,8 @@ void push_set0(VkPipelineBindPoint bp, const ProgLayout& pl, std::vector<VkWrite
 
 // false: a set the layout needs could not be made (descriptor pool exhausted): the caller skips the draw or dispatch rather than
 // running it with whatever sets an earlier layout left bound
+// The sets built before a failing one keep their side effects (written ranges, held copies, set cache): as before this check, when
+// the draw ran with stale sets, they claim writes that did not happen as wanted.
 bool bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
     VkDescriptorSet ds[kPoolSet + 1] = {};
     bool ok = true;
@@ -4720,6 +4722,10 @@ bool check(const ShaderInfo& cs, const ProgLayout& pl, uint32_t x, uint32_t y, u
     *quiet = true;
     return false;
 }
+// The dispatch check() just let through was skipped after all (do_dispatch: no descriptor set): its key must not match next frame
+void not_run() {
+    if (g.on && !g.cur.empty()) g.cur.back().clear();
+}
 }  // namespace cmemo
 
 // ---- [nvn] compute_overlap: no barrier between consecutive dispatches of a listed compute shader that do not depend on each other ----
@@ -5348,6 +5354,10 @@ void do_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     }
     if (!bind_sets(*pl, VK_PIPELINE_BIND_POINT_COMPUTE)) {
         NVN_LOG_ONCE("dispatch-no-set", "a descriptor set could not be allocated: the dispatch is skipped");
+        if (memo_quiet) cmemo::not_run();
+        g_shadow_uses.clear();    // nothing ran: nothing to copy out, and draws must not see shadows (shadows_after_dispatch)
+        g_shadowing = false;
+        g_sh_barrier = g_sh_copied = false;
         g_int_pl = nullptr;
         g_cs_c0 = UploadAlloc();
         g_dirty = kAllDirty;

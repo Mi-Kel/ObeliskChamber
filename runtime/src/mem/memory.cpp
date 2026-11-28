@@ -168,7 +168,7 @@ void oom_ok_locked() {               // a later commit worked: whatever ends the
 
 // Commits the kLazy pages in [p0, p1) (page numbers of the section; g_heap_mu held). False if one could not be committed (*err: the
 // VirtualAlloc error).
-bool lazy_commit_locked(uint64_t p0, uint64_t p1, DWORD* err = nullptr) {
+bool lazy_commit_locked(uint64_t p0, uint64_t p1, DWORD* err = nullptr, bool quiet = false) {
     if (!g_lazy) return true;
     p1 = std::min<uint64_t>(p1, g_heap_cls.size());
     for (uint64_t p = p0; p < p1;) {
@@ -177,8 +177,9 @@ bool lazy_commit_locked(uint64_t p0, uint64_t p1, DWORD* err = nullptr) {
         while (q < p1 && g_heap_cls[q] == kLazy) ++q;
         if (!VirtualAlloc(reinterpret_cast<void*>(kHeapBase + p * kPage), static_cast<SIZE_T>((q - p) * kPage), MEM_COMMIT, PAGE_READWRITE)) {
             const DWORD e = GetLastError();
-            NXLOG_E(kTag, "lazy commit [%llx, +%llx): VirtualAlloc failed, error %lu", static_cast<unsigned long long>(p * kPage),
-                    static_cast<unsigned long long>((q - p) * kPage), static_cast<unsigned long>(e));
+            if (!quiet)
+                NXLOG_E(kTag, "lazy commit [%llx, +%llx): VirtualAlloc failed, error %lu", static_cast<unsigned long long>(p * kPage),
+                        static_cast<unsigned long long>((q - p) * kPage), static_cast<unsigned long>(e));
             oom_failed_locked(e);
             if (err) *err = e;
             return false;
@@ -223,14 +224,15 @@ bool lazy_try(uint64_t a) {
                 return true;
             }
             if (g_heap_cls[p] != kLazy) return false;   // a real fault (or the write tracker's): not ours
-            if (lazy_commit_granules_locked(p, p + 1, &e)) {
+            // a retry commits only the faulting page (more likely to fit than its 2 MiB granule) and logs only the last failure
+            if (attempt == 0 ? lazy_commit_granules_locked(p, p + 1, &e) : lazy_commit_locked(p, p + 1, &e, attempt < 40)) {
                 g_lazy_faults.fetch_add(1, std::memory_order_relaxed);
                 if (attempt) NXLOG_I(kTag, "lazy commit: committed after %d retries", attempt);
                 return true;
             }
         }
         if (!out_of_commit(e) || attempt >= 40) return false;
-        if (attempt == 0) NXLOG_W(kTag, "lazy commit: the system is out of commit (error %lu); waiting up to 10 s", static_cast<unsigned long>(e));
+        if (attempt == 0) NXLOG_W(kTag, "lazy commit: the system is out of commit (error %lu); waiting up to 10 s (a freeze report may follow)", static_cast<unsigned long>(e));
         Sleep(250);
     }
 }

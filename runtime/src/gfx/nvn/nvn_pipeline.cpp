@@ -63,6 +63,7 @@ std::unordered_map<VkShaderModule, uint64_t> g_module_ids;   // every module cre
 std::atomic<uint64_t> g_built_at_draw{0};                    // whole pipelines built by the render thread at a draw
 std::atomic<bool> g_cache_dirty{false};
 std::atomic<uint32_t> g_new_since_save{0};      // pipelines and parts created since the cache file was last written
+std::atomic<bool> g_cache_oom{false};          // a save found no memory for the copy: from then on saved as rarely as a big one
 bool g_cache_big = false;                       // the file loaded at start was large (a shader preparation made it): rewritten rarely, see pipeline_cache_dirty
 // Producer modules with extra outputs (nvn_spirv_patch.h): (shader, slots as location * 4 + scalar type).
 std::map<std::pair<const ShaderInfo*, std::vector<uint32_t>>, VkShaderModule> g_variants;
@@ -220,6 +221,7 @@ bool save_cache() {
                 NXLOG_W(kTag, "pipeline cache: no memory for a %.0f MB copy of it; the save is skipped and tried again later",
                         static_cast<double>(n) / 1048576.0);
                 data = std::vector<char>();
+                g_cache_oom.store(true, std::memory_order_relaxed);   // no retry at every new pipeline
                 return failed();
             }
             r = vkGetPipelineCacheData(vkdev(), g_cache, &n, data.data());   // n becomes the size written
@@ -268,7 +270,7 @@ bool pipeline_cache_locked() {
 // the write takes seconds. The ordinary small cache is written whenever something new appeared, as before.
 bool pipeline_cache_dirty() {
     if (!g_cache_dirty.load(std::memory_order_relaxed)) return false;
-    return !g_cache_big || g_new_since_save.load(std::memory_order_relaxed) >= 3000;
+    return !(g_cache_big || g_cache_oom.load(std::memory_order_relaxed)) || g_new_since_save.load(std::memory_order_relaxed) >= 3000;
 }
 bool pipeline_cache_save() { return save_cache(); }
 PipelineCacheOrigin pipeline_cache_open() {
@@ -292,7 +294,7 @@ PipelineCacheOrigin pipeline_cache_peek() {
 }
 // The write at the end of a session: skipped when the cache is the big one of a preparation and little was added.
 void pipeline_cache_flush() {
-    if (g_cache_dirty.load(std::memory_order_relaxed) && (!g_cache_big || g_new_since_save.load(std::memory_order_relaxed) >= 300)) save_cache();
+    if (g_cache_dirty.load(std::memory_order_relaxed) && (!(g_cache_big || g_cache_oom.load(std::memory_order_relaxed)) || g_new_since_save.load(std::memory_order_relaxed) >= 300)) save_cache();
 }
 
 bool GraphicsKey::operator==(const GraphicsKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
@@ -2203,7 +2205,7 @@ void pipeline_shutdown() {
         g_comp_stats = CompStats{};
     }
     // nothing new since the last save (the saver thread, a pipeline build): the file on disk is the cache already
-    if (g_cache_dirty.load() && (!g_cache_big || g_new_since_save.load() >= 300)) save_cache();
+    if (g_cache_dirty.load() && (!(g_cache_big || g_cache_oom.load()) || g_new_since_save.load() >= 300)) save_cache();
     for (auto& [h, bucket] : g_gfx)
         for (auto& e : bucket) {
             if (e.second) vkDestroyPipeline(d, e.second, nullptr);
