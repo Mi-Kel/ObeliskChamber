@@ -1,6 +1,7 @@
 import './theme.css';
 import './layout.css';
 import './components.css';
+import './trinity/trinity.css';
 import { listen } from '@tauri-apps/api/event';
 import { api, esc, icon, refreshIcons, errText, toast } from './util.js';
 import { t, initLang, getLang } from './i18n.js';
@@ -8,6 +9,7 @@ import * as play from './pages/play.js';
 import * as settings from './pages/settings.js';
 import * as setup from './pages/setup.js';
 import * as about from './pages/about.js';
+import * as trinity from './pages/trinity.js';
 import { upd, notify, checkNow, available } from './update.js';
 import { initMenu, setKeys, setHelp, confirmBox, focusStart, resetViewFocus } from './menu.js';
 import { applyGameArt } from './gameart.js';
@@ -22,6 +24,7 @@ const PAGES = {
   setup: { mod: setup, key: 'nav.setup', help: 'nav.setupHelp', icon: 'hammer' },
   settings: { mod: settings, key: 'nav.settings', help: 'nav.settingsHelp', icon: 'settings' },
   about: { mod: about, key: 'nav.about', help: 'nav.aboutHelp', icon: 'info' },
+  trinity: { mod: trinity, key: 'nav.trinity', help: 'nav.trinityHelp', icon: 'sparkles' },
 };
 
 const nav = document.getElementById('nav');

@@ -12,6 +12,8 @@ export const zh = {
     'nav.setup': '构建',
     'nav.settings': '设置',
     'nav.about': '关于',
+    'nav.trinity': 'Trinity',
+    'nav.trinityHelp': '跨 EmblemWeave、fefw-recomp 与 ObeliskChamber 的共享插件层。',
     'nav.restartUpdate': '重启以更新',
     'nav.updateTo': '更新到 {version}',
     'window.title': 'Obelisk Chamber',

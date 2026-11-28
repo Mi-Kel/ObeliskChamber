@@ -14,6 +14,8 @@ export const en = {
     'nav.setup': 'Setup',
     'nav.settings': 'Settings',
     'nav.about': 'About',
+    'nav.trinity': 'Trinity',
+    'nav.trinityHelp': 'The shared plugin layer across EmblemWeave, fefw-recomp and ObeliskChamber.',
     'nav.restartUpdate': 'Restart to update',
     'nav.updateTo': 'Update to {version}',
     'window.title': 'Obelisk Chamber',
