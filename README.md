@@ -486,6 +486,7 @@ are brought in here with his commits, so the history shows him as the author, an
   are included; FSR and DLSS files are not distributed.
 - [Sascha Willems' Vulkan samples](https://github.com/SaschaWillems/Vulkan) (MIT): the stand-in shader test corpus.
 - [Kenney input prompts](https://kenney.nl/assets/input-prompts) (CC0), DejaVu fonts, [Tauri](https://tauri.app), [Lucide](https://lucide.dev) icons (ISC).
+- [Trinity](https://github.com/XiONDiGiTaL/Trinity) (XiØN, MIT): the launcher's Trinity page, the shared plugin layer for EmblemWeave, fefw-recomp and ObeliskChamber (`launcher/src/trinity/`).
 
 Licence texts: `runtime/THIRD_PARTY_NOTICES.md`, `recomp/THIRD_PARTY.md`, `tools/*/licenses/`, `tools/textures/THIRD_PARTY.md` and the
 licence files inside `runtime/third_party/`. All of these licences are compatible with the GPL-3.0 this project is released under.

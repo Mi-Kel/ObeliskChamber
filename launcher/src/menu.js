@@ -19,7 +19,7 @@ const keysBox = () => document.getElementById('keys');
 const dialog = () => document.getElementById('dialog');
 
 const FOCUSABLE = 'button:not(:disabled):not([tabindex="-1"]), input:not(:disabled), select:not(:disabled), [tabindex="0"]';
-const isTyping = (el) => el && el.tagName === 'INPUT' && (el.type === 'text' || el.type === 'number');
+const isTyping = (el) => el && el.tagName === 'INPUT' && (el.type === 'text' || el.type === 'search' || el.type === 'number');
 const visible = (el) => el.offsetParent !== null || el.getClientRects().length > 0;
 const onTitle = () => document.body.dataset.screen === 'title';
 

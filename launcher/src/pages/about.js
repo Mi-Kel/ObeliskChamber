@@ -111,7 +111,7 @@ export async function render(el) {
         <dl class="kv">
           <dt>${esc(t('about.version'))}</dt><dd>${esc(version)}</dd>
           <dt>${esc(t('about.licence'))}</dt><dd>GPL-3.0-or-later</dd>
-          <dt>${esc(t('about.builtWith'))}</dt><dd>Tauri 2, Lucide icons (ISC)</dd>
+          <dt>${esc(t('about.builtWith'))}</dt><dd>Tauri 2, Lucide icons (ISC), Trinity by XiØN (MIT)</dd>
           <dt>${esc(t('about.credits'))}</dt><dd>${esc(t('about.creditsText'))}</dd>
         </dl>
       </div>
