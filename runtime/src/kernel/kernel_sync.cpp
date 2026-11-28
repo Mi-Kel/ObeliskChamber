@@ -297,6 +297,15 @@ void sleep_locked(KThread& t, DWORD ms) {
     SleepConditionVariableSRW(thread_cv(t), &g_k, ms, 0);
 }
 
+// [kernel] precise_waits (default off until A/B): a timed wait that has under 1 ms left yields until its deadline or its wake instead of
+// sleeping a whole millisecond, and a longer one sleeps whole milliseconds rounded down (the tail is then yielded). Without it every
+// timed wait is rounded up to whole milliseconds, so a 0.3 ms wait takes 1-2 ms. Waits for objects (wait_synchronization) keep the old
+// rounding: their signal comes through the condition variable, not t.wake.
+bool precise_waits() {
+    static const bool on = config_get_bool("kernel", "precise_waits", false);
+    return on;
+}
+
 // Waits (g_k held, released while sleeping) until t.wake or the timeout; false on timeout.
 bool block_on_wake(KThread& t, int64_t timeout_ns, int kind) {
     const int64_t until = timeout_ns < 0 ? 0 : now_ns() + timeout_ns;
@@ -338,12 +347,20 @@ bool block_on_wake(KThread& t, int64_t timeout_ns, int kind) {
         }
         return ok;
     };
+    const bool precise = timeout_ns > 0 && precise_waits();
     while (!t.wake) {
         DWORD ms = INFINITE;
         if (timeout_ns >= 0) {
             int64_t rem = until - now_ns();
             if (rem <= 0) return done(false);
-            int64_t m = (rem + 999999) / 1000000;
+            if (precise && rem < 1000000) {   // the sub-millisecond tail: yield (g_k released) until the wake or the deadline
+                flush_pending_wakes();
+                ReleaseSRWLockExclusive(&g_k);
+                while (!__atomic_load_n(&t.wake, __ATOMIC_ACQUIRE) && now_ns() < until) SwitchToThread();
+                AcquireSRWLockExclusive(&g_k);
+                continue;
+            }
+            int64_t m = precise ? rem / 1000000 : (rem + 999999) / 1000000;
             ms = static_cast<DWORD>(m > 0x7FFFFFFE ? 0x7FFFFFFE : m);
         }
         sleep_locked(t, ms);
