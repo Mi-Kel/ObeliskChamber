@@ -98,9 +98,11 @@ static inline double f3d(int op, double acc, double a, double b, uint64_t *mask,
     return 0;
 }
 
-/* Floating-point "three same": n elements, upper part of the destination cleared. */
-NX_SLOW void v_f3v_ref(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
-    V128 a = *pn, b = *pm, acc = *d, r;
+/* Floating-point "three same": n elements, upper part of the destination cleared. The slow paths take their operands and answer their
+ * result by value, so no pointer into the guest context reaches a function the compiler can't see into: with pointers, every guest
+ * register it held in a host register had to be stored before the call and loaded again after it (CPU review 2026-11-28). */
+NX_SLOW V128 v_f3v_ref(V128 a, V128 b, V128 acc, int op, int dbl, int n) {
+    V128 r;
     r.d[0] = 0; r.d[1] = 0;
     if (op == F_ADDP) {
         if (dbl) { r.df[0] = fp_add64(a.df[0], a.df[1]); if (n == 2) r.df[1] = fp_add64(b.df[0], b.df[1]); }
@@ -108,8 +110,7 @@ NX_SLOW void v_f3v_ref(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl,
             for (int i = 0; i < n / 2; i++) r.f[i] = fp_add32(a.f[2 * i], a.f[2 * i + 1]);
             for (int i = 0; i < n / 2; i++) r.f[n / 2 + i] = fp_add32(b.f[2 * i], b.f[2 * i + 1]);
         }
-        nx_vst(d, r);
-        return;
+        return r;
     }
     for (int i = 0; i < n; i++) {
         int is_mask = 0;
@@ -123,13 +124,13 @@ NX_SLOW void v_f3v_ref(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl,
             if (is_mask) r.w[i] = m; else r.f[i] = v;
         }
     }
-    nx_vst(d, r);
+    return r;
 }
-/* Same, with the second operand taken from one element of vm. */
-NX_SLOW void v_f3e_ref(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int dbl, int n) {
+/* Same, with the second operand taken from one element of m. */
+NX_SLOW V128 v_f3e_ref(V128 a, V128 m, V128 acc, int idx, int op, int dbl, int n) {
     V128 b;
-    for (int i = 0; i < 4; i++) { if (dbl) b.df[i & 1] = pm->df[idx]; else b.f[i] = pm->f[idx]; }
-    v_f3v_ref(d, pn, &b, op, dbl, n);
+    for (int i = 0; i < 4; i++) { if (dbl) b.df[i & 1] = m.df[idx]; else b.f[i] = m.f[idx]; }
+    return v_f3v_ref(a, b, acc, op, dbl, n);
 }
 
 #ifdef NX_X86_SIMD
@@ -205,20 +206,20 @@ NX_HOT void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int 
 #ifdef NX_X86_SIMD
     if (!dbl && v_f3s_fast(d, nx_ldps(pn, n), nx_ldps(pm, n), d, op, n)) return;
 #endif
-    v_f3v_ref(d, pn, pm, op, dbl, n);
+    nx_vst(d, v_f3v_ref(*pn, *pm, *d, op, dbl, n));
 }
 NX_HOT void v_f3e(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int dbl, int n) {
 #ifdef NX_X86_SIMD
     if (!dbl && v_f3s_fast(d, nx_ldps(pn, n), _mm_set1_ps(pm->f[idx]), d, op, n)) return;
 #endif
-    v_f3e_ref(d, pn, pm, idx, op, dbl, n);
+    nx_vst(d, v_f3e_ref(*pn, *pm, *d, idx, op, dbl, n));
 }
 
 enum { F1_ABS, F1_NEG, F1_SQRT, F1_RSQRTE, F1_RECPE, F1_SCVTF, F1_UCVTF, F1_CVTZS, F1_CVTZU,
        F1_CMEQ0, F1_CMGT0, F1_CMGE0, F1_CMLT0, F1_CMLE0 };
 
-NX_SLOW void v_f1v_ref(V128 *d, const V128 *pn, int op, int dbl, int n) {
-    V128 a = *pn, r;
+NX_SLOW V128 v_f1v_ref(V128 a, int op, int dbl, int n) {
+    V128 r;
     r.d[0] = 0; r.d[1] = 0;
     for (int i = 0; i < n; i++) {
         if (dbl) {
@@ -259,7 +260,7 @@ NX_SLOW void v_f1v_ref(V128 *d, const V128 *pn, int op, int dbl, int n) {
             }
         }
     }
-    nx_vst(d, r);
+    return r;
 }
 
 NX_HOT void v_f1v(V128 *d, const V128 *pn, int op, int dbl, int n) {
@@ -283,7 +284,7 @@ NX_HOT void v_f1v(V128 *d, const V128 *pn, int op, int dbl, int n) {
         if (__builtin_expect(ok, 1)) { nx_stps(d, r, n); return; }
     }
 #endif
-    v_f1v_ref(d, pn, op, dbl, n);
+    nx_vst(d, v_f1v_ref(*pn, op, dbl, n));
 }
 
 /* FRINTA / FRINTM / FRINTP / FRINTZ / FRINTN / FRINTX / FRINTI on n elements; modes as in fp_frint32 (fpexact.h). */
