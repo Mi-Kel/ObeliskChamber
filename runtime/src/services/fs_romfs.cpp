@@ -18,7 +18,9 @@
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <list>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -841,6 +843,86 @@ struct OpenSlot {
     std::shared_ptr<HandleBox> box;
 };
 
+// [fs] open_cache (default off until A/B): the host files kept open, keyed by host path (a .nup package's files share one handle),
+// [fs] open_files of them (default 1024) in least-recently-used order. CreateFileW runs without the lock, and a handle the cache drops
+// is closed after the lock is released (or by its last reader), so a slow open or close (a virus scanner) holds up no other reader.
+bool open_cache_on() {
+    static const bool on = config_get_bool("fs", "open_cache", false);
+    return on;
+}
+size_t open_cache_cap() {
+    static const size_t n = [] {
+        const int64_t v = config_get_int("fs", "open_files", 1024);
+        return static_cast<size_t>(std::clamp<int64_t>(v, 16, 8192));
+    }();
+    return n;
+}
+
+class OpenCache {
+public:
+    std::shared_ptr<HandleBox> acquire(const std::wstring& host) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (auto it = map_.find(host); it != map_.end()) {
+                lru_.splice(lru_.begin(), lru_, it->second);   // most recently used first
+                hits_.fetch_add(1, std::memory_order_relaxed);
+                return it->second->box;
+            }
+        }
+        HANDLE h = CreateFileW(host.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return nullptr;
+        auto box = std::make_shared<HandleBox>();
+        box->h = h;
+        std::shared_ptr<HandleBox> dropped;   // closed (when no reader holds it) after the lock is released
+        std::shared_ptr<HandleBox> theirs;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (auto it = map_.find(host); it != map_.end()) {   // another reader opened it meanwhile: use theirs, ours closes below
+                lru_.splice(lru_.begin(), lru_, it->second);
+                theirs = it->second->box;
+            } else {
+                lru_.push_front(Entry{host, box});
+                map_[host] = lru_.begin();
+                if (lru_.size() > open_cache_cap()) {
+                    dropped = std::move(lru_.back().box);
+                    map_.erase(lru_.back().host);
+                    lru_.pop_back();
+                    closes_.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+        const uint64_t n = opens_.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n % 20000 == 0)
+            NXLOG_I("fs", "romfs: open cache ([fs] open_cache): %llu opens, %llu hits, %llu dropped, %zu open",
+                    static_cast<unsigned long long>(n), static_cast<unsigned long long>(hits_.load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(closes_.load(std::memory_order_relaxed)), size());
+        return theirs ? theirs : box;
+    }
+    void clear() {
+        std::list<Entry> old;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            map_.clear();
+            old.swap(lru_);
+        }
+    }
+    size_t size() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return lru_.size();
+    }
+
+private:
+    struct Entry {
+        std::wstring host;
+        std::shared_ptr<HandleBox> box;
+    };
+    mutable std::mutex mu_;
+    std::list<Entry> lru_;
+    std::unordered_map<std::wstring, std::list<Entry>::iterator> map_;
+    std::atomic<uint64_t> opens_{0}, hits_{0}, closes_{0};
+};
+
 }  // namespace
 
 struct RomfsImage::Impl {
@@ -865,9 +947,11 @@ struct RomfsImage::Impl {
     }
     mutable std::vector<OpenSlot> cache;    // at most kOpenFiles entries
     mutable uint64_t tick = 0;
+    mutable OpenCache big;                  // [fs] open_cache
 
     // The handle for file idx, opened if it is not cached. The least recently used entry is dropped when the cache is full.
     std::shared_ptr<HandleBox> acquire(uint32_t idx) const {
+        if (open_cache_on()) return big.acquire(l.files[idx].host);
         std::lock_guard<std::mutex> lk(mu);
         for (OpenSlot& s : cache) {
             if (s.file == idx) {
@@ -980,6 +1064,7 @@ RomfsImage::~RomfsImage() = default;
 bool RomfsImage::build(const std::string& host_dir, std::string* err, const std::vector<std::string>& overlays, const RomfsEdits* edits) {
     Layout fresh;
     const bool ok = make_layout(host_dir, overlays, edits, fresh, err);
+    p_->big.clear();
     std::lock_guard<std::mutex> lk(p_->mu);
     p_->cache.clear();
     p_->l = ok ? std::move(fresh) : Layout{};
