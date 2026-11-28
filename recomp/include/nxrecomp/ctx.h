@@ -72,6 +72,16 @@ typedef struct Ctx {
     uint64_t import_from;        /* guest return address of that import call */
 } Ctx;
 
+/* The store of c->fn at every lifted function's entry (crash reports and the SVC statistics only). Building the game code with
+ * NX_NO_FN leaves it out: the reports then name no "last guest function entered". */
+#ifndef NX_FN
+#ifdef NX_NO_FN
+#define NX_FN(c, a) ((void)0)
+#else
+#define NX_FN(c, a) ((c)->fn = (a))
+#endif
+#endif
+
 /* ======================================================================================================== */
 /* runtime-provided: declared here, implemented by the runtime (or, for tests, by oracle/e2e/rt)             */
 /* ======================================================================================================== */

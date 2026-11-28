@@ -677,7 +677,13 @@ inline V128 clmul64(uint64_t a, uint64_t b) {
 // Writing an S / D / W / X element 0 of a V register clears the rest. Emitted as vzero + element store, that is a 16-byte store and
 // a smaller one to the same register; a later 16-byte read of it cannot be forwarded from the two stores and waits for both to
 // reach the cache. These build the whole register first, so it is one 16-byte store. Same 128 bits.
+#ifdef NX_X86_SIMD
+// From the XMM register the float is already in (a blend and one 16-byte store), without a trip through a general register
+// (movd, then two 8-byte stores). lane0_df compiles the same either way.
+NX_INLINE V128 lane0_f(float t) { const __m128 x = _mm_set_ss(t); V128 v; std::memcpy(&v, &x, 16); return v; }
+#else
 NX_INLINE V128 lane0_f(float t) { V128 v; v.d[0] = 0; v.d[1] = 0; v.f[0] = t; return v; }
+#endif
 NX_INLINE V128 lane0_df(double t) { V128 v; v.d[1] = 0; v.df[0] = t; return v; }
 NX_INLINE V128 lane0_w(uint32_t t) { V128 v; v.d[0] = t; v.d[1] = 0; return v; }
 NX_INLINE V128 lane0_d(uint64_t t) { V128 v; v.d[0] = t; v.d[1] = 0; return v; }

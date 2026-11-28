@@ -95,10 +95,10 @@ class Func:
 
     def __init__(self, lines, vregs=True, xregs=True, vstore=False):
         self.head = lines[0]
-        self.pre = []                 # lines before the first node: `c->fn = ...;`, the entry hook
+        self.pre = []                 # lines before the first node: `NX_FN(c, ...);`, the entry hook
         nodes = []                    # [label or None, text, is_block]
         i, n = 1, len(lines) - 1      # lines[-1] == '}'
-        while i < n and (lines[i].startswith('  c->fn = ') or lines[i].startswith('  if (nx_hook_entry(c, ')):
+        while i < n and (lines[i].startswith('  NX_FN(c, ') or lines[i].startswith('  if (nx_hook_entry(c, ')):
             self.pre.append(lines[i])
             i += 1
         while i < n:
@@ -478,9 +478,9 @@ def temps_local(text, nonabi=frozenset()):
     body = TREG_SYNC.sub(lambda mt: '{ %s %s %s }' % (st, mt.group(1), ld), body)
     body = TREG_MID.sub(lambda mt: '%s if (nx_site_midhook(c, %s)) return; %s' % (st, mt.group(1), ld), body)
     blines = body.split('\n')
-    # the declaration goes after the leading `c->fn = ...;` / entry hook lines (they run before any register is read)
+    # the declaration goes after the leading `NX_FN(c, ...);` / entry hook lines (they run before any register is read)
     k = 0
-    while k < len(blines) and (blines[k].startswith('  c->fn = ') or blines[k].startswith('  if (nx_hook_entry(c, ')):
+    while k < len(blines) and (blines[k].startswith('  NX_FN(c, ') or blines[k].startswith('  if (nx_hook_entry(c, ')):
         k += 1
     decl = '  uint64_t ' + ', '.join('gx%d = c->x[%d]' % (r, r) for r in used) + ';'
     return '\n'.join([lines[0]] + blines[:k] + [decl] + blines[k:] + ['}']), len(used)

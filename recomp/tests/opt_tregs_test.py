@@ -9,7 +9,7 @@ from nxrecomp import opt  # noqa: E402
 PIECE, PIECE2, REAL = 0x7100a7807c, 0x7100a77ee0, 0x7100000100
 SRC = '\n'.join([
     'void f_7100a77eec(Ctx *__restrict NX_NOESC c) {',
-    '  c->fn = 0x7100a77eecULL;',
+    '  NX_FN(c, 0x7100a77eecULL);',
     '  c->x[10] = c->x[27] + 1ULL;',
     '  c->x[12] = (uint32_t)(~(0x1ULL));',
     '  c->x[30] = 0x7100a77f00ULL; {  f_%x(c);  }' % PIECE,                                    # a BL to it: an ordinary call

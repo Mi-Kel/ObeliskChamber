@@ -385,7 +385,7 @@ def lift_function(env, entry):
                     raise ValueError('inline_replace %x: NX_ORIG needs a plain single-entry function' % entry)
                 orig = 'static void o_%x(Ctx *__restrict NX_NOESC c) {' % entry + t[len(head):] + '\n'
                 body = body.replace('NX_ORIG', 'o_%x' % entry)
-            return orig + '%svoid f_%x(Ctx *__restrict NX_NOESC c) {\n  c->fn = 0x%xULL;\n  %s\n}' % (sec, entry, entry, body), 0, [], []
+            return orig + '%svoid f_%x(Ctx *__restrict NX_NOESC c) {\n  NX_FN(c, 0x%xULL);\n  %s\n}' % (sec, entry, entry, body), 0, [], []
         env.replace_mismatch.append(entry)
     end = env.extent(entry)
     fn = Lifter(entry, end, env)
@@ -421,7 +421,7 @@ def lift_function(env, entry):
         cold = '__attribute__((noinline)) '
     sec = env.section_attr(entry)
     out = ['%s%svoid %s_%x(Ctx *__restrict NX_NOESC c%s) {' % (sec, cold, 'u' if two else 'f', entry, ', uint64_t rp' if two else ''),
-           '  c->fn = 0x%xULL;' % entry]
+           '  NX_FN(c, 0x%xULL);' % entry]
     if entry in env.sites['entryhook']:
         out.append('  if (nx_hook_entry(c, 0x%xULL)) return;' % entry)
     if fn.has_br_fallback:

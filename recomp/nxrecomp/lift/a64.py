@@ -251,6 +251,10 @@ class Fn:
         if (w & 0xffffffe0) == 0xd51b4200:               # msr nzcv, xt
             return 'set_nzcv(c, (int)(%s >> 28));' % X(rt)
         if (w & 0xfffff0ff) in (0xd50330bf, 0xd503309f):  # dmb / dsb: x86 is stronger than AArch64 except store->load
+            # The LD forms (CRm 0bxx01: load -> load/store) and ST forms (0bxx10: store -> store) order nothing x86 does not
+            # already keep in order (TSO), so they only stop the compiler moving accesses; the full forms (0bxx11) need mfence.
+            if (w >> 8) & 3 in (1, 2):
+                return '__atomic_signal_fence(__ATOMIC_SEQ_CST);'
             return '__atomic_thread_fence(__ATOMIC_SEQ_CST);'
         if (w & 0xfffff0ff) == 0xd503305f:               # clrex: the monitor is closed
             return 'c->ex_addr = ~0ULL;'
