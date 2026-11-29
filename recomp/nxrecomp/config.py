@@ -57,7 +57,8 @@ class GameConfig:
     # function-level optimisation of the generated C++ (nxrecomp/opt.py), a tuple of: 'flags' (NZCV in locals and never stored
     # across calls and returns, which the AAPCS64 leaves undefined; 'flagsafe': in locals but kept in the context too), 'vstore'
     # (a scalar result into a V register as one whole-register store), 'xregs' / 'vregs' (X / V registers in locals, loaded at the
-    # first use after each call: experimental). Empty: the output is as before. The environment variable NXRECOMP_OPT overrides it.
+    # first use after each call: experimental), 'nanchain' (one NaN test per chain of packed single-precision ops, nxrecomp/nanchain.py:
+    # off by default, under measurement). Empty: the output is as before. The environment variable NXRECOMP_OPT overrides it.
     opt = ()
 
     # host function names to treat as noreturn-like terminators (none by default)

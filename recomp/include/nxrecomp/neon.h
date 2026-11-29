@@ -152,7 +152,9 @@ NX_HOT __m128 nx_signps(void) { return _mm_castsi128_ps(_mm_set1_epi32((int)0x80
 /* The packed form of f3s on lanes 0..n-1 of a and b (acc: the destination's old value, for the accumulating forms). Returns 1 when it
  * wrote d, 0 when the element-by-element code must run instead: a NaN result (or, for the max/min family, a NaN operand), a form
  * without a packed equivalent. */
-NX_HOT int v_f3s_fast(V128 *d, __m128 a, __m128 b, const V128 *acc, int op, int n) {
+/* chk == 0 ('nanchain' members, see v_f3v_nc below): the arithmetic forms skip the NaN test and write d whatever the result; the
+ * return is then 0 only for a form without a packed equivalent. */
+NX_HOT int v_f3s_fast_k(V128 *d, __m128 a, __m128 b, const V128 *acc, int op, int n, int chk) {
     const __m128 sign = nx_signps();
     __m128 r;
     switch (op) {
@@ -195,10 +197,11 @@ NX_HOT int v_f3s_fast(V128 *d, __m128 a, __m128 b, const V128 *acc, int op, int 
         break;
     default: return 0;
     }
-    if (__builtin_expect(nx_nanps(r, n), 0)) return 0;
+    if (chk && __builtin_expect(nx_nanps(r, n), 0)) return 0;
     nx_stps(d, r, n);
     return 1;
 }
+NX_HOT int v_f3s_fast(V128 *d, __m128 a, __m128 b, const V128 *acc, int op, int n) { return v_f3s_fast_k(d, a, b, acc, op, n, 1); }
 #endif
 
 NX_HOT void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
@@ -212,6 +215,57 @@ NX_HOT void v_f3e(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int 
     if (!dbl && v_f3s_fast(d, nx_ldps(pn, n), _mm_set1_ps(pm->f[idx]), d, op, n)) return;
 #endif
     v_f3e_ref(d, pn, pm, idx, op, dbl, n);
+}
+
+/* 'nanchain' (nxrecomp/nanchain.py, an opt mode that is off by default): in a chain of ADD SUB MUL DIV MLA MLS where each op reads the
+ * previous one's result lane by lane, only the last op tests for a NaN. NaN propagates through all of these, so a NaN-free last
+ * result means every earlier result was NaN-free, and a non-NaN result is the same on x86 and Arm. The earlier ops use v_f3*_nc (no
+ * test); the last uses v_f3*_try, which writes d and returns 1 when the result has no NaN lane, and otherwise writes nothing and
+ * returns 0, and the lifted code then runs the whole chain again with v_f3*_ref. Only the packed path differs: without NX_X86_SIMD,
+ * or for a form without a packed equivalent, _nc is the exact op and _try the exact op that also reports a NaN result. */
+static inline int nx_hasnan(const V128 *v, int dbl, int n) {
+    for (int i = 0; i < n; i++) {
+        if (dbl ? v->df[i] != v->df[i] : v->f[i] != v->f[i]) return 1;
+    }
+    return 0;
+}
+NX_HOT void v_f3v_nc(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
+#ifdef NX_X86_SIMD
+    if (!dbl && v_f3s_fast_k(d, nx_ldps(pn, n), nx_ldps(pm, n), d, op, n, 0)) return;
+#endif
+    v_f3v_ref(d, pn, pm, op, dbl, n);
+}
+NX_HOT void v_f3e_nc(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int dbl, int n) {
+#ifdef NX_X86_SIMD
+    if (!dbl && v_f3s_fast_k(d, nx_ldps(pn, n), _mm_set1_ps(pm->f[idx]), d, op, n, 0)) return;
+#endif
+    v_f3e_ref(d, pn, pm, idx, op, dbl, n);
+}
+NX_SLOW int v_f3v_try_ref(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
+    V128 t = *d;
+    v_f3v_ref(&t, pn, pm, op, dbl, n);
+    if (nx_hasnan(&t, dbl, n)) return 0;
+    nx_vst(d, t);
+    return 1;
+}
+NX_SLOW int v_f3e_try_ref(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int dbl, int n) {
+    V128 t = *d;
+    v_f3e_ref(&t, pn, pm, idx, op, dbl, n);
+    if (nx_hasnan(&t, dbl, n)) return 0;
+    nx_vst(d, t);
+    return 1;
+}
+NX_HOT int v_f3v_try(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
+#ifdef NX_X86_SIMD
+    if (!dbl && __builtin_expect(v_f3s_fast(d, nx_ldps(pn, n), nx_ldps(pm, n), d, op, n), 1)) return 1;
+#endif
+    return v_f3v_try_ref(d, pn, pm, op, dbl, n);
+}
+NX_HOT int v_f3e_try(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int dbl, int n) {
+#ifdef NX_X86_SIMD
+    if (!dbl && __builtin_expect(v_f3s_fast(d, nx_ldps(pn, n), _mm_set1_ps(pm->f[idx]), d, op, n), 1)) return 1;
+#endif
+    return v_f3e_try_ref(d, pn, pm, idx, op, dbl, n);
 }
 
 enum { F1_ABS, F1_NEG, F1_SQRT, F1_RSQRTE, F1_RECPE, F1_SCVTF, F1_UCVTF, F1_CVTZS, F1_CVTZU,
