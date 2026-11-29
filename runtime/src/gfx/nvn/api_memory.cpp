@@ -568,4 +568,6 @@ bool memory_pool_info(const void* guest_pool, uint64_t* size, int* flags) {
     return true;
 }
 
+bool pool_storage_overlaps(uint64_t lo, uint64_t size) { return be::cpu_range_in_pool(lo, size); }
+
 }  // namespace nxrt::nvn

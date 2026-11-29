@@ -67,6 +67,9 @@ int backend_dynres_scale_percent();
 // pool of the back end. For game modules that look after a game's own pool allocators: a texture the game places past the end of a pool the
 // CPU cannot access (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) gets GPU memory of its own instead of failing (nvnTextureInitialize).
 bool memory_pool_info(const void* guest_pool, uint64_t* size, int* flags);
+// True when some live memory pool's storage meets the CPU range [lo, lo + size) ([memory] release_freed leaves such memory alone: the GPU may
+// still read it through an import or a copy).
+bool pool_storage_overlaps(uint64_t lo, uint64_t size);
 
 // Shader preparation (S24): compiles the shader parts of every program in a list before the game runs, so the driver already has them when the
 // game asks. The list is written by the setup tool from the player's own game files (<shader cache folder>/../programs.bin, "MPRPRG01").

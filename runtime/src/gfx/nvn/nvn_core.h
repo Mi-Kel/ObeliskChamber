@@ -287,6 +287,7 @@ void log_pool_census(const char* why);
 void log_ram_census(const char* why);   // nvn_gpu_texture.cpp
 // Every live non-virtual pool with storage, under the registry lock: kind 0 gpu only (CPU no access), 1 cpu cached, 2 cpu uncached, 3 shader code.
 void for_each_pool_range(void (*fn)(uint64_t lo, uint64_t size, int kind, void* user), void* user);
+bool cpu_range_in_pool(uint64_t lo, uint64_t size);   // some live pool's storage meets [lo, lo + size) (nvn_objects.cpp)
 
 // NVNtextureHandle = (sampler id << 20) | texture id
 constexpr uint64_t make_texture_handle(uint32_t tex_id, uint32_t sampler_id) { return (static_cast<uint64_t>(sampler_id) << 20) | (tex_id & 0xfffffu); }

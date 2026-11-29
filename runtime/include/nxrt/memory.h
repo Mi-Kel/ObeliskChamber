@@ -72,6 +72,12 @@ bool heap_has_section();                        // false: private memory, no oth
 uint64_t heap_reserved();                       // section size
 bool heap_commit(uint64_t offset, uint64_t size);     // commit [kHeapBase+offset, +size) (page granularity)
 bool heap_decommit(uint64_t offset, uint64_t size);
+// [memory] release_freed (kernel/heap_release.cpp): nothing will read [addr, +size) again (a large block the game is about to free), so
+// its committed pages in the primary view are reset (MEM_RESET: never written to the page file) and, with `trim`, taken out of the working
+// set now (VirtualUnlock), so they go to the free list instead of the modified list. They stay committed and read-write: a section's pages
+// cannot be decommitted through a view (heap_decommit), so the commit charge does not change. The next touch is a soft fault that brings a
+// zeroed or the old page back. A range that meets an alias view is left alone. Returns the bytes reset.
+uint64_t heap_release_pages(uint64_t addr, uint64_t size, bool trim);
 uint64_t heap_committed();
 // [memory] heap_lazy_commit: commits the heap pages of [addr, +size) that SetHeapSize only reserved, before the OS reads or writes them
 // (ReadFile and WriteFile fail on uncommitted pages instead of faulting). True outside the heap and with the switch off.

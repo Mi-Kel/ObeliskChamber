@@ -170,4 +170,16 @@ void for_each_pool_range(void (*fn)(uint64_t lo, uint64_t size, int kind, void* 
     }
 }
 
+bool cpu_range_in_pool(uint64_t lo, uint64_t size) {
+    if (size == 0) return false;
+    std::shared_lock<std::shared_mutex> lk(g_pool_mu);
+    for (const auto& kv : g_pools) {   // a few hundred pools, and a call per large free
+        const MemoryPool* p = kv.second;
+        if (p->is_virtual || !p->base) continue;
+        const uint64_t b = reinterpret_cast<uint64_t>(p->base);
+        if (b < lo + size && lo < b + p->size) return true;
+    }
+    return false;
+}
+
 }  // namespace nxrt::nvn::be
