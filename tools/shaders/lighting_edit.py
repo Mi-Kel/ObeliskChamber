@@ -12,6 +12,12 @@ The edits:
   probes       The loop over reflection probes reads two cube maps for every probe near the pixel, also when the probe's
                weight at the pixel is 0. Such a probe adds exactly nothing (weight * log2(colour)), so its box projection
                and cube-map reads go behind `if (weight > 0.0)`. The result is the same.
+  fake_loops   The translator turns the shader's jump tables (BRX) into a chain of compares and gotos, and the structuring step
+               then wraps an if/else in a do-while that runs at most twice, steered by flags, so the else can be reached again.
+               The driver cannot see that the flag paths exclude each other, so values set under one flag stay live across the
+               loop's back edge, which costs registers (the shader is limited by registers per thread). Three such loops (two
+               sun-shadow cascade switches, the light-type switch inside the light loop) become plain blocks: each body still
+               runs once, in the same order. Exact. Off by default (--edits) until measured.
   sun_shadows  The sun shadow filter reads 25 samples per pixel. Five spread-out samples are read first; the full 25 are
                read only where those five disagree (the soft edge of a shadow). Not exact: a shadow thinner than the
                filter that all five miss would change.
@@ -36,9 +42,9 @@ import subprocess
 import sys
 import tempfile
 
-TOOL_VERSION = 2
+TOOL_VERSION = 3
 
-# hash of the game's shader (the cache's file name) -> the edits to make, in order
+# hash of the game's shader (the cache's file name) -> the edits to make, in order (Set up's default; --edits picks others)
 TARGETS = {
     "6385c299b541c5be": ("sun_shadows", "probes"),
 }
@@ -180,7 +186,95 @@ def edit_probes(src):
     return src[:a] + new_body + src[b + 1:], "probes with weight 0 skipped"
 
 
-EDITS = {"sun_shadows": edit_sun_shadows, "probes": edit_probes}
+# ---------------------------------------------------------------------------------------------------------------------
+# edit: dispatch loops from the jump tables
+
+# The closing line of each loop, as spirv-cross writes it for the TESTED module (its own result ids); the count of `break;`
+# that belong to the loop itself (they jump to its end, which after the edit is where the block ends anyway).
+_FAKE_LOOPS = (
+    ('} while (_534);', 0),                              # sun shadow cascade switch, outer
+    ('} while ((_544 || _542) || _540);', 0),            # sun shadow cascade switch, inner
+    ('} while ((_896 || _894) || _892);', 0),            # second cascade switch
+    ('} while ((_1484 || _1482) || _1480);', 1),         # light type switch, inside the light loop
+)
+_LOOP_HEAD = re.compile(r'^(do|for \(.*\)|while \(.*\)|switch \(.*\))$')
+
+
+def _block_end(src, o):
+    """Index of the line closing the block whose '{' line is src[o] (blocks are on lines of their own, as spirv-cross writes them)."""
+    d = 0
+    for i in range(o, len(src)):
+        t = src[i].strip()
+        if t == '{':
+            d += 1
+        elif t == '}' or t.startswith('} while'):
+            d -= 1
+            if d == 0:
+                return i
+    raise Skip("a block that does not close")
+
+
+def edit_fake_loops(src):
+    """Each do { if (..) {A} else {B} [if (flag) { continue; } ...] } while (flags); listed in _FAKE_LOOPS becomes { if (..) {A} {B} }."""
+    drop, repl = set(), {}
+    for close, nbreak in _FAKE_LOOPS:
+        hits = [i for i, l in enumerate(src) if l.strip() == close]
+        _need(len(hits) == 1, f"the loop ending '{close}' was not found once")
+        w = hits[0]
+        # the loop's '{': walk back over balanced blocks
+        d, o = 0, None
+        for i in range(w, -1, -1):
+            t = src[i].strip()
+            if t == '}' or t.startswith('} while'):
+                d += 1
+            elif t == '{':
+                d -= 1
+                if d == 0:
+                    o = i
+                    break
+        _need(o is not None and o > 0 and src[o - 1].strip() == 'do', f"the loop ending '{close}' does not start with do")
+        _need(src[o + 1].strip().startswith('if (') and src[o + 2].strip() == '{', f"the loop ending '{close}' does not start with an if")
+        e1 = _block_end(src, o + 2)
+        _need(src[e1 + 1].strip() == 'else' and src[e1 + 2].strip() == '{', f"the loop ending '{close}' has no else")
+        e2 = _block_end(src, e1 + 2)
+        tail = src[e2 + 1:w]
+        _need(len(tail) % 4 == 0 and all(tail[k].strip().startswith('if (') and tail[k + 1].strip() == '{' and tail[k + 2].strip() == 'continue;'
+                                         and tail[k + 3].strip() == '}' for k in range(0, len(tail), 4)),
+              f"the loop ending '{close}' has more after its else than flag tests")
+        # breaks and continues that belong to this loop (not to a loop or switch inside it)
+        own_break, own_cont, stack, pending = [], [], [], False
+        for i in range(o + 1, e2 + 1):
+            t = src[i].strip()
+            if _LOOP_HEAD.match(t):
+                pending = True
+            elif t == '{':
+                stack.append(pending)
+                pending = False
+            elif t == '}' or t.startswith('} while'):
+                stack.pop()
+            elif not any(stack):
+                if t == 'break;':
+                    own_break.append(i)
+                elif t == 'continue;':
+                    own_cont.append(i)
+        _need(not own_cont, f"the loop ending '{close}' continues from inside its body")
+        _need(len(own_break) == nbreak, f"the loop ending '{close}' breaks {len(own_break)} time(s), {nbreak} expected")
+        for i in own_break:
+            # the break was the block's last statement before the loop's end: nothing runs between it and the end
+            k = i + 1
+            while k <= e2 and src[k].strip() == '}':
+                k += 1
+            _need(k == e2 + 1, f"a break in the loop ending '{close}' is not at the end of its body")
+            repl[i] = src[i].replace('break;', ';')
+        drop |= {o - 1, e1 + 1} | set(range(e2 + 1, w))
+        repl[w] = src[w][:len(src[w]) - len(src[w].lstrip())] + '}'
+    out = [repl.get(i, l) for i, l in enumerate(src) if i not in drop]
+    bal = lambda ls: sum(l.strip() == '{' for l in ls) - sum(l.strip() == '}' or l.strip().startswith('} while') for l in ls)
+    _need(bal(out) == bal(src), "the edit left the braces unbalanced")
+    return out, f"{len(_FAKE_LOOPS)} dispatch loops made plain blocks"
+
+
+EDITS = {"sun_shadows": edit_sun_shadows, "probes": edit_probes, "fake_loops": edit_fake_loops}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -308,7 +402,8 @@ def edit_text(text, edits):
     return '\n'.join(src), notes
 
 
-def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep):
+def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=None):
+    edits = edits or TARGETS[h]
     path = os.path.join(spirv_dir, h + '.spv')
     if not os.path.isfile(path):
         return f"{h}: not in this shader cache (nothing to do)"
@@ -325,7 +420,7 @@ def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep):
         if rc != 0 or not os.path.isfile(frag):
             return f"{h}: left alone (spirv-cross could not decompile it: {out.splitlines()[-1] if out else rc})"
         try:
-            text, notes = edit_text(open(frag, encoding='utf-8').read(), TARGETS[h])
+            text, notes = edit_text(open(frag, encoding='utf-8').read(), edits)
         except Skip as e:
             return f"{h}: left alone ({e}); the game uses the translated shader as before."
         open(edited, 'w', encoding='utf-8', newline='\n').write(text)
@@ -390,6 +485,26 @@ def self_test():
            "void main()", "{", "    float a = support_buffer_1._m5[0] + float(fp_s0_1._m0[1]);", "}"]
     text = '\n'.join(keep_block_names(blk))
     assert "uniform support_buffer_t" in text and "} support_buffer;" in text and "support_buffer._m5[0]" in text and "fp_s0._m0[1]" in text and "_1." not in text, text
+    # fake_loops on a made-up skeleton with the four loop ends
+    def loop(close, ind, inner, brk=False, tail=2):
+        i = ' ' * ind
+        b = [f"{i}do", f"{i}{{", f"{i}    if (!_1)", f"{i}    {{", f"{i}        _9 = 1.0;", f"{i}    }}", f"{i}    else", f"{i}    {{"] + inner
+        if brk:
+            b += [f"{i}        if (_8)", f"{i}        {{", f"{i}            break;", f"{i}        }}"]
+        b += [f"{i}    }}"]
+        for k in range(tail):
+            b += [f"{i}    if (_7{k})", f"{i}    {{", f"{i}        continue;", f"{i}    }}"]
+        return b + [f"{i}{close}"]
+    sk = (loop('} while ((_544 || _542) || _540);', 8, ["            _5 = 2.0;"])
+          + loop('} while ((_896 || _894) || _892);', 8, ["            _6 = 3.0;"])
+          + ["        do", "        {"] + loop('} while ((_1484 || _1482) || _1480);', 12, ["                _4 = 4.0;"], brk=True)
+          + ["        } while (true);"])
+    src = ["void main()", "{"] + loop('} while (_534);', 4, sk, tail=0) + ["}"]
+    out, note = edit_fake_loops(src)
+    text = '\n'.join(out)
+    assert note.startswith("4 dispatch loops"), note
+    assert text.count('do') == 1 and 'else' not in text and 'continue;' not in text and 'break;' not in text, text
+    assert '} while (true);' in text
     print("lighting_edit self-test: ok")
 
 
@@ -401,6 +516,7 @@ def main():
     ap.add_argument('--glslang')
     ap.add_argument('--allow-untested', action='store_true', help="also edit a module whose SHA-256 is not in TESTED (for developers)")
     ap.add_argument('--keep', help="folder to keep the edited GLSL in (for developers; it is derived from the game's shader, do not share it)")
+    ap.add_argument('--edits', help="comma list of edits instead of the default (" + ', '.join(EDITS) + "; for A/B tests)")
     ap.add_argument('--self-test', action='store_true')
     a = ap.parse_args()
     if a.self_test:
@@ -414,14 +530,20 @@ def main():
         print("lighting shader edit: " + ' and '.join(n for n, t in (('spirv-cross', cross), ('glslang', glslang)) if not t)
               + " not found (tools/shaders/bin, the Vulkan SDK's Bin folder, or PATH). Nothing was changed.")
         return 1
+    edits = None
+    if a.edits:
+        edits = tuple(e.strip() for e in a.edits.split(',') if e.strip())
+        bad = [e for e in edits if e not in EDITS]
+        if bad:
+            ap.error("unknown edit(s): " + ', '.join(bad))
     if a.keep:
         os.makedirs(a.keep, exist_ok=True)
     done = {}
     for h in TARGETS:
-        r = edit_one(h, a.spirv, a.out, cross, glslang, a.allow_untested, a.keep)
+        r = edit_one(h, a.spirv, a.out, cross, glslang, a.allow_untested, a.keep, edits)
         if isinstance(r, tuple):
             print("lighting shader edit: " + r[0])
-            done[h] = {"input_sha256": r[1], "output_sha256": r[2], "edits": list(TARGETS[h])}
+            done[h] = {"input_sha256": r[1], "output_sha256": r[2], "edits": list(edits or TARGETS[h])}
         else:
             print("lighting shader edit: " + r)
             stale = os.path.join(a.out, h + '.spv')   # an edit from an earlier run must not outlive a shader it no longer fits
