@@ -436,21 +436,74 @@ void maybe_dump(Frame& f, NetGpu& n, const DlssEval& e, const Region& c, const R
     });
 }
 
-// The SDK upscalers through the TemporalFrame interface (temporal.h). False: nothing recorded.
+// [dlss] sdk_direct (A/B, default off): `output` lets DLSS write straight into the game's output texture (Streamline tags it with its
+// region: subrect base) instead of a scratch RGBA16F image that blit_out then copies in, which saves a full-size read and write and a full
+// barrier per evaluation at output size. Only DLSS (FSR 3 and XeSS keep the copy), and only for an output texture of one level and one
+// layer, with storage usage, a format DLSS writes linearly (not sRGB: the blit encoded sRGB), and the region inside the image. Else the
+// copy path runs as before. Read once.
+bool sdk_direct_output() {
+    static const bool on = [] {
+        std::string v = config_get_str("dlss", "sdk_direct", "off");
+        for (char& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const bool o = v == "output";
+        if (o) NXLOG_I(kTag, "[dlss] sdk_direct = output: DLSS writes into the game's output texture where it can");
+        return o;
+    }();
+    return on;
+}
+bool direct_format_ok(VkFormat fmt) {
+    switch (fmt) {
+        case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_R32G32B32A32_SFLOAT: return true;
+        default: return false;
+    }
+}
+// The game's output texture as the DLSS output, when sdk_direct allows it (see above); else false and nothing is recorded.
+bool direct_output(Frame& f, Texture* out, const Region& o, VkExtent2D size, extras::TemporalImage* img) {
+    if (!out || o.level != 0 || o.layer != 0 || gpu::tex_levels(out) != 1 || gpu::tex_layers(out) != 1 || !gpu::tex_has_storage(out)) return false;
+    const VkFormat fmt = gpu::tex_vk_format(out);
+    if (!direct_format_ok(fmt)) return false;
+    const int32_t x0 = static_cast<int32_t>(std::lround(o.x * o.sc)), y0 = static_cast<int32_t>(std::lround(o.y * o.sc));
+    if (x0 < 0 || y0 < 0 || x0 + static_cast<int32_t>(size.width) > o.img_w || y0 + static_cast<int32_t>(size.height) > o.img_h) return false;
+    gpu::tex_ensure_current(out, f);
+    const VkImageView view = gpu::tex_attachment_view(out, 0, 0, 1, fmt);
+    if (!view) return false;
+    gpu::tex_transition(out, f, VK_IMAGE_LAYOUT_GENERAL);
+    gpu::tex_mark_gpu_written(out);
+    img->image = gpu::tex_image(out);
+    img->view = view;
+    img->format = fmt;
+    img->width = static_cast<uint32_t>(o.img_w);
+    img->height = static_cast<uint32_t>(o.img_h);
+    img->usage = gpu::tex_usage(out);
+    img->x = static_cast<uint32_t>(x0);
+    img->y = static_cast<uint32_t>(y0);
+    img->layout = VK_IMAGE_LAYOUT_GENERAL;
+    return true;
+}
+
+// The SDK upscalers through the TemporalFrame interface (temporal.h). False: nothing recorded. *direct: DLSS wrote into `out` itself
+// ([dlss] sdk_direct), so the caller has nothing to copy.
 bool run_sdk(Frame& f, Upscaler u, NetGpu& n, const DlssEval& e, const extras::TaauPrepFrame& prep, VkExtent2D in, VkExtent2D out, const float jitter[2],
-             bool reset, float frame_ms, const char** why = nullptr) {
+             bool reset, float frame_ms, const char** why = nullptr, Texture* out_tex = nullptr, const Region* out_region = nullptr,
+             bool* direct = nullptr) {
     extras::TemporalBackend* be = u == Upscaler::Fsr3   ? extras::temporal_ffx(&device())
                                   : u == Upscaler::Xess ? extras::temporal_xess(&device())
                                                         : extras::temporal_dlss(&device(), e.net->method == 2);
     extras::Taau* t = extras::Taau::get(device());
     if (!be || !t) return false;
+    if (direct) *direct = false;
+    const bool try_direct = u == Upscaler::Dlss && sdk_direct_output() && out_tex && out_region && direct;
     if (!ensure(n.sdk[0], in, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss sdk colour") || !ensure(n.sdk[1], in, VK_FORMAT_R32_SFLOAT, "dlss sdk depth") ||
-        !ensure(n.sdk[2], in, VK_FORMAT_R16G16_SFLOAT, "dlss sdk motion") || !ensure(n.sdk[3], out, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss sdk output"))
+        !ensure(n.sdk[2], in, VK_FORMAT_R16G16_SFLOAT, "dlss sdk motion"))
         return false;
     VkDescriptorSet set = f.alloc_set(t->prep_set_layout());
     if (!set) return false;
+    extras::TemporalImage direct_img;
+    const bool use_direct = try_direct && direct_output(f, out_tex, *out_region, out, &direct_img);   // its layout change before the barrier
+    if (!use_direct && !ensure(n.sdk[3], out, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss sdk output")) return false;
     gpu::memory_barrier(f.cb);
-    for (Img& i : n.sdk) to_general(f, i);
+    for (int i = 0; i < (use_direct ? 3 : 4); ++i) to_general(f, n.sdk[i]);
     extras::TaauPrepFrame p = prep;
     p.out_color = n.sdk[0].img.view;
     p.out_depth = n.sdk[1].img.view;
@@ -471,7 +524,7 @@ bool run_sdk(Frame& f, Upscaler u, NetGpu& n, const DlssEval& e, const extras::T
     tf.color = as_input(n.sdk[0]);
     tf.depth = as_input(n.sdk[1]);
     tf.motion = as_input(n.sdk[2]);
-    tf.output = as_input(n.sdk[3]);
+    tf.output = use_direct ? direct_img : as_input(n.sdk[3]);
     tf.render = in;
     tf.out = out;
     tf.jitter_px[0] = jitter[0];
@@ -488,6 +541,15 @@ bool run_sdk(Frame& f, Upscaler u, NetGpu& n, const DlssEval& e, const extras::T
         return false;
     }
     gpu::memory_barrier(f.cb);
+    if (use_direct) {
+        *direct = true;
+        static bool told = false;
+        if (!told) {
+            told = true;
+            NXLOG_I(kTag, "[dlss] sdk_direct: DLSS writes into the output texture (%s %dx%d at %u,%u), no copy", fmt_name(out_tex), out_region->img_w,
+                    out_region->img_h, direct_img.x, direct_img.y);
+        }
+    }
     return true;
 }
 
@@ -650,8 +712,9 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
         const bool sdk_reset = p.reset != 0 || !n.sdk_valid || n.sdk_u != static_cast<int>(u) || n.sdk_in.width != in_img.width ||
                                n.sdk_in.height != in_img.height || n.sdk_out.width != out_img.width || n.sdk_out.height != out_img.height;
         const char* why = nullptr;
-        if (run_sdk(f, u, n, *e, prep, in_img, out_img, tf.jitter, sdk_reset, frame_ms, &why)) {
-            blit_out(f, n.sdk[3].img, out, ro);
+        bool direct = false;
+        if (run_sdk(f, u, n, *e, prep, in_img, out_img, tf.jitter, sdk_reset, frame_ms, &why, out, &ro, &direct)) {
+            if (!direct) blit_out(f, n.sdk[3].img, out, ro);
             n.sdk_valid = true;
             n.sdk_u = static_cast<int>(u);
             n.sdk_in = in_img;
@@ -662,7 +725,7 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
             g_in_use.store(static_cast<int>(u), std::memory_order_relaxed);
             render_status::set_upscaler(configured, status_backend(u), static_cast<int>(in_img.width), static_cast<int>(in_img.height),
                                         static_cast<int>(out_img.width), static_cast<int>(out_img.height));
-            maybe_dump(f, n, *e, c, rm, n.sdk[3].img);
+            if (!direct) maybe_dump(f, n, *e, c, rm, n.sdk[3].img);   // (sdk_direct: no scratch image to dump)
             feed_framegen(f, n, prep, in_img, out_img, tf.jitter, sdk_reset, tf.depth_inverted, true);   // FSR 3, DLSS, XeSS: out_img is the evaluated picture
             return;
         }

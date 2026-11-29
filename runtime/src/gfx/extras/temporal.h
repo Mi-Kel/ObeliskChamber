@@ -26,6 +26,8 @@ struct TemporalImage {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
     VkImageUsageFlags usage = 0;
+    uint32_t x = 0, y = 0;                              // where the region used starts in the image (DLSS output only, [dlss] sdk_direct)
+    VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;     // the layout it is in when the upscaler runs
 };
 struct TemporalFrame {
     TemporalImage color, depth, motion, output;

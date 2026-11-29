@@ -159,7 +159,7 @@ void on_log(sl::LogType type, const char* msg) {
 
 sl::Resource resource(const TemporalImage& t) {
     sl::Resource r(sl::ResourceType::eTex2d, reinterpret_cast<void*>(t.image), nullptr, reinterpret_cast<void*>(t.view),
-                   static_cast<uint32_t>(VK_IMAGE_LAYOUT_GENERAL));
+                   static_cast<uint32_t>(t.layout));
     r.width = t.width;
     r.height = t.height;
     r.nativeFormat = static_cast<uint32_t>(t.format);
@@ -293,7 +293,7 @@ public:
         c.motionVectorsJittered = sl::Boolean::eFalse;
         if (s.constants(c, *frame, vp) != sl::Result::eOk) return fail_frame(s, vp, "slSetConstants");
         sl::Resource col = resource(f.color), dep = resource(f.depth), mv = resource(f.motion), out = resource(f.output);
-        const sl::Extent in_ext{0, 0, f.render.width, f.render.height}, out_ext{0, 0, f.out.width, f.out.height};
+        const sl::Extent in_ext{0, 0, f.render.width, f.render.height}, out_ext{f.output.x, f.output.y, f.out.width, f.out.height};
         sl::ResourceTag tags[4] = {sl::ResourceTag(&col, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
                                    sl::ResourceTag(&dep, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
                                    sl::ResourceTag(&mv, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
