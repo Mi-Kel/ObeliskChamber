@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -206,7 +207,7 @@ void worker_main() {
         while (t < p) {
             const Hdr* h = reinterpret_cast<const Hdr*>(q.mem + t % kRingBytes);
             if (coalesce && h->exec == &x_Dep) {
-                struct D { VkCommandBuffer cb; VkDependencyInfo di; };   // A_Dep's layout (defined below)
+                struct D { VkCommandBuffer cb; VkDependencyInfo di; };   // A_Dep's layout (defined below; static_assert there)
                 const D* a = reinterpret_cast<const D*>(h + 1);
                 held_add(a->cb, a->di);
             } else if (h->exec) {
@@ -296,7 +297,7 @@ struct HeldDep {
     VkPipelineStageFlags2 dst = 0;   // the held barriers' second scopes, expanded
     uint32_t calls = 0;
 };
-HeldDep g_held;                                       // worker thread only
+HeldDep& g_held = *new HeldDep;                       // worker thread only; never destroyed (no exit-time destructor)
 std::atomic<uint64_t> g_bc_calls{0}, g_bc_made{0}, g_bc_chain{0}, g_bc_same{0};   // calls seen, calls made, joins refused (chain, same image)
 
 constexpr VkPipelineStageFlags2 kAllStages = ~VkPipelineStageFlags2{0};
@@ -309,10 +310,18 @@ constexpr VkPipelineStageFlags2 kGraphicsStages =
     VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT | VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT |
     VK_PIPELINE_STAGE_2_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_DENSITY_PROCESS_BIT_EXT;
 // A stage mask with its meta stages spelled out. `first`: a first scope (BOTTOM_OF_PIPE there means every stage), else a second scope
-// (TOP_OF_PIPE there means every stage). The other meta stage adds nothing. Unknown or large stage groups count as everything.
+// (TOP_OF_PIPE there means every stage). The other meta stage adds nothing. A stage outside the short table below counts as everything.
 VkPipelineStageFlags2 expand(VkPipelineStageFlags2 m, bool first) {
     if (m & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) return kAllStages;
     if (first ? (m & VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT) : (m & VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)) return kAllStages;
+    // Only stages this table knows keep their own bit; any other (VERTEX_INPUT, task / mesh, acceleration structures, video ...) counts as
+    // every stage, so a group and its members can never fail to meet
+    constexpr VkPipelineStageFlags2 kKnown = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_NONE |
+        VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_RESOLVE_BIT |
+        VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_HOST_BIT |
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+    if (m & ~kKnown) return kAllStages;
     if (m & VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT) m |= kGraphicsStages;
     if (m & VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT) m |= VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_RESOLVE_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
     if (m & (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_RESOLVE_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT))
@@ -602,6 +611,8 @@ void VKAPI_PTR w_vkCmdBindVertexBuffers2(VkCommandBuffer cb, uint32_t first, uin
 
 // vkCmdPipelineBarrier2 (worker_main reads this layout for [nvn] barrier_coalesce)
 struct A_Dep { VkCommandBuffer cb; VkDependencyInfo di; };
+static_assert(sizeof(A_Dep) == sizeof(VkCommandBuffer) + sizeof(VkDependencyInfo) && offsetof(A_Dep, di) == sizeof(VkCommandBuffer),
+              "worker_main reads A_Dep's layout for [nvn] barrier_coalesce");
 void x_Dep(const uint8_t* p) { auto* a = reinterpret_cast<const A_Dep*>(p); real_vkCmdPipelineBarrier2(a->cb, &a->di); }
 void VKAPI_PTR w_vkCmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo* di) {
     if (!t_q) return real_vkCmdPipelineBarrier2(cb, di);
