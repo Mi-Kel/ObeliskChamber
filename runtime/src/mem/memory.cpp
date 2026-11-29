@@ -783,29 +783,40 @@ bool heap_decommit(uint64_t offset, uint64_t size) {
 
 uint64_t heap_release_pages(uint64_t addr, uint64_t size, bool trim) {
     if (size == 0 || addr < kHeapBase) return 0;
-    std::lock_guard lk(g_heap_mu);
-    if (!g_heap_size || g_heap_cls.empty() || addr - kHeapBase >= g_heap_size) return 0;
-    const uint64_t off0 = align_up(addr - kHeapBase, kPage);
-    const uint64_t off1 = std::min<uint64_t>((addr - kHeapBase + std::min<uint64_t>(size, g_heap_size)) & ~(kPage - 1), g_heap_size);
-    if (off1 <= off0) return 0;
-    for (const auto& kv : g_aliases)
-        if (kv.second.offset < off1 && off0 < kv.second.offset + kv.second.size) return 0;   // the same pages seen at another address
-    uint64_t done = 0;
-    const uint64_t p1 = off1 / kPage;
-    for (uint64_t p = off0 / kPage; p < p1;) {
-        if (!bit_test(p) || g_heap_cls[p] != 3) {   // never committed (nothing to give back), or no-access / read-only: left as it is
-            p++;
-            continue;
+    // Pages the write tracker armed (read-only, still "unchanged since copied") count as written first: after the reset they may read
+    // back as zeros. Before g_heap_mu, as in heap_commit (lock order).
+    ww::before_os_write(reinterpret_cast<const void*>(addr), size);
+    std::vector<std::pair<uint64_t, uint64_t>> runs;   // page runs to reset, found under the lock, reset outside it
+    {
+        std::lock_guard lk(g_heap_mu);
+        if (!g_heap_size || g_heap_cls.empty() || addr - kHeapBase >= g_heap_size) return 0;
+        const uint64_t off0 = align_up(addr - kHeapBase, kPage);
+        const uint64_t off1 = std::min<uint64_t>((addr - kHeapBase + std::min<uint64_t>(size, g_heap_size)) & ~(kPage - 1), g_heap_size);
+        if (off1 <= off0) return 0;
+        for (const auto& kv : g_aliases)
+            if (kv.second.offset < off1 && off0 < kv.second.offset + kv.second.size) return 0;   // the same pages seen at another address
+        const uint64_t p1 = off1 / kPage;
+        for (uint64_t p = off0 / kPage; p < p1;) {
+            if (!bit_test(p) || g_heap_cls[p] != 3) {   // never committed (nothing to give back), or no-access / read-only: left as it is
+                p++;
+                continue;
+            }
+            uint64_t q = p;
+            while (q < p1 && bit_test(q) && g_heap_cls[q] == 3) q++;
+            runs.emplace_back(p, q);
+            p = q;
         }
-        uint64_t q = p;
-        while (q < p1 && bit_test(q) && g_heap_cls[q] == 3) q++;
-        void* at = reinterpret_cast<void*>(kHeapBase + p * kPage);
-        const SIZE_T n = static_cast<SIZE_T>((q - p) * kPage);
+    }
+    // Outside the lock: a reset is O(pages), and every lazy first touch and heap fault waits on g_heap_mu. The block is still its owner's
+    // (Free has not run), and committed pages stay committed, so nothing found above can change meanwhile.
+    uint64_t done = 0;
+    for (const auto& r : runs) {
+        void* at = reinterpret_cast<void*>(kHeapBase + r.first * kPage);
+        const SIZE_T n = static_cast<SIZE_T>((r.second - r.first) * kPage);
         if (VirtualAlloc(at, n, MEM_RESET, PAGE_NOACCESS)) {   // the protection is ignored with MEM_RESET (and must be valid)
             done += n;
             if (trim) VirtualUnlock(at, n);   // pages that were never locked leave the working set (the call reports ERROR_NOT_LOCKED)
         }
-        p = q;
     }
     return done;
 }

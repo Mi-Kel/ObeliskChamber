@@ -10,7 +10,8 @@
 //     not see can do no harm), then, before the SDK's Free runs (the block is still the caller's, nobody else can be handed it yet), resets
 //     its pages but release_margin_kb at each end (mem::heap_release_pages): Windows drops them without writing them to the page file, and
 //     with release_trim they leave the working set now. The margins keep the allocator's own records at the block's edges intact.
-//   * Left alone: memory that meets a live memory pool (the GPU may read it), a guarded page of the write tracker, or an alias view.
+//   * Left alone: memory that meets a memory pool (live, or finalized while the host still holds it: the GPU may read it), a guarded page
+//     of the write tracker, or an alias view. Armed pages of the tracker count as written.
 // The heap is a section, so the pages stay committed: the commit charge does not change, the RAM in use does. A page the game uses again
 // comes back with a soft fault (zeroed or as it was).
 //
@@ -68,12 +69,13 @@ uint64_t call_sdk(::Ctx* c, Sdk& s) {
     uint64_t fn = s.fn.load(std::memory_order_relaxed);
     if (!fn) {
         fn = module_find_symbol(s.name);   // the defining module's address (the override only redirects the imports)
-        if (!fn) {
-            NXLOG_E(kTag, "%s: the SDK function is missing", s.name);
-            c->x[0] = 0;
-            return 0;
-        }
+        if (!fn) fn = ~uint64_t{0};        // looked for once: missing
         s.fn.store(fn, std::memory_order_relaxed);
+        if (fn == ~uint64_t{0}) NXLOG_E(kTag, "%s: no module defines it; the call answers 0", s.name);
+    }
+    if (fn == ~uint64_t{0}) {   // as an import nothing defines would behave
+        c->x[0] = 0;
+        return 0;
     }
     const uint64_t lr = c->x[30], f = c->fn;
     dispatch_call(c, fn);
@@ -111,6 +113,7 @@ bool take_block(uint64_t ptr) {
 
 // Free(self, ptr) is about to run for a noted block.
 void release(::Ctx* c, uint64_t self, uint64_t ptr) {
+    if (g_sizeof.fn.load(std::memory_order_relaxed) == ~uint64_t{0}) return;
     const uint64_t x0 = c->x[0], x1 = c->x[1];
     c->x[0] = self;
     c->x[1] = ptr;
@@ -165,8 +168,8 @@ void hle_free(::Ctx* c) {
 
 void install_heap_release() {
     if (!config_get_bool("memory", "release_freed", false)) return;
-    g_min = static_cast<uint64_t>(std::max<int64_t>(256, config_get_int("memory", "release_min_kb", 4096))) << 10;
-    g_margin = static_cast<uint64_t>(std::max<int64_t>(4, config_get_int("memory", "release_margin_kb", 64))) << 10;
+    g_min = static_cast<uint64_t>(std::clamp<int64_t>(config_get_int("memory", "release_min_kb", 4096), 256, int64_t{1} << 24)) << 10;
+    g_margin = static_cast<uint64_t>(std::clamp<int64_t>(config_get_int("memory", "release_margin_kb", 64), 4, int64_t{1} << 20)) << 10;
     g_trim = config_get_bool("memory", "release_trim", true);
     g_grans = mem::kHeapMax / kGran;
     g_starts.reset(new std::atomic<uint16_t>[g_grans]());

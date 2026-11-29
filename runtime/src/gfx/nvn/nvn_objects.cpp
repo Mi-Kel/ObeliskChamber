@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <mutex>
+#include <unordered_map>
 #include <cstdio>
 #include <shared_mutex>
 #include <string>
@@ -54,14 +56,26 @@ PoolGauges g_pool_gauges;
 nxrt::GaugeCounter g_pools_finalized_alive("nvn.memory_pools.finalized_alive");
 nxrt::GaugeCounter g_pools_finalized_alive_bytes("nvn.memory_pools.finalized_alive.bytes");
 nxrt::GaugeCounter g_textures_finalized_alive("nvn.textures.finalized_alive");
+// Storage of the pools above (finalized, host side still alive): its import, copy or mirror may still be read, so cpu_range_in_pool
+// counts it as a pool until the host object goes.
+std::mutex g_retiring_mu;
+std::unordered_map<const MemoryPool*, std::pair<uint64_t, uint64_t>> g_retiring;
 }  // namespace
 
 void lifetime_pool_retired(const MemoryPool* p) {
+    if (!p->is_virtual && p->base) {
+        std::lock_guard lk(g_retiring_mu);
+        g_retiring[p] = {reinterpret_cast<uint64_t>(p->base), p->size};
+    }
     g_pools_finalized_alive.add(1);
     g_pools_finalized_alive_bytes.add(static_cast<int64_t>(p->size));
 }
 void lifetime_pool_freed(const MemoryPool* p) {
     if (!p->dead.load()) return;
+    {
+        std::lock_guard lk(g_retiring_mu);
+        g_retiring.erase(p);
+    }
     g_pools_finalized_alive.sub(1);
     g_pools_finalized_alive_bytes.sub(static_cast<int64_t>(p->size));
 }
@@ -172,13 +186,17 @@ void for_each_pool_range(void (*fn)(uint64_t lo, uint64_t size, int kind, void* 
 
 bool cpu_range_in_pool(uint64_t lo, uint64_t size) {
     if (size == 0) return false;
-    std::shared_lock<std::shared_mutex> lk(g_pool_mu);
+    std::shared_lock<std::shared_mutex> lk(g_pool_mu);   // the live pools, then the finalized ones still alive on the host
     for (const auto& kv : g_pools) {   // a few hundred pools, and a call per large free
         const MemoryPool* p = kv.second;
         if (p->is_virtual || !p->base) continue;
         const uint64_t b = reinterpret_cast<uint64_t>(p->base);
         if (b < lo + size && lo < b + p->size) return true;
     }
+    lk.unlock();
+    std::lock_guard rk(g_retiring_mu);
+    for (const auto& kv : g_retiring)
+        if (kv.second.first < lo + size && lo < kv.second.first + kv.second.second) return true;
     return false;
 }
 

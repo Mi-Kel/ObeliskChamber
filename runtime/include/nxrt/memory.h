@@ -76,7 +76,8 @@ bool heap_decommit(uint64_t offset, uint64_t size);
 // its committed pages in the primary view are reset (MEM_RESET: never written to the page file) and, with `trim`, taken out of the working
 // set now (VirtualUnlock), so they go to the free list instead of the modified list. They stay committed and read-write: a section's pages
 // cannot be decommitted through a view (heap_decommit), so the commit charge does not change. The next touch is a soft fault that brings a
-// zeroed or the old page back. A range that meets an alias view is left alone. Returns the bytes reset.
+// zeroed or the old page back. Pages the write tracker armed count as written. A range that meets an alias view is left alone. Returns
+// the bytes reset.
 uint64_t heap_release_pages(uint64_t addr, uint64_t size, bool trim);
 uint64_t heap_committed();
 // [memory] heap_lazy_commit: commits the heap pages of [addr, +size) that SetHeapSize only reserved, before the OS reads or writes them
