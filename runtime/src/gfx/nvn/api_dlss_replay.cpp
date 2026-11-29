@@ -458,13 +458,26 @@ bool direct_format_ok(VkFormat fmt) {
         default: return false;
     }
 }
-// The game's output texture as the DLSS output, when sdk_direct allows it (see above); else false and nothing is recorded.
-bool direct_output(Frame& f, Texture* out, const Region& o, VkExtent2D size, extras::TemporalImage* img) {
-    if (!out || o.level != 0 || o.layer != 0 || gpu::tex_levels(out) != 1 || gpu::tex_layers(out) != 1 || !gpu::tex_has_storage(out)) return false;
+// The game's output texture as the DLSS output, when sdk_direct allows it (see above); else false and nothing is recorded (logged once per
+// reason). An output that is also one of the inputs keeps the copy: the prep pass reads the inputs in their sampled layout.
+bool direct_output(Frame& f, const DlssEval& e, Texture* out, const Region& o, VkExtent2D size, extras::TemporalImage* img) {
+    auto no = [](int why, const char* text) {
+        static bool told[5] = {};
+        if (!told[why]) {
+            told[why] = true;
+            NXLOG_I(kTag, "[dlss] sdk_direct: not used for this output (%s): the copy runs", text);
+        }
+        return false;
+    };
+    if (!out) return false;
+    if (out == e.color.get() || out == e.depth.get() || out == e.motion.get() || out == e.mask.get()) return no(0, "it is also an input");
+    if (o.level != 0 || o.layer != 0 || gpu::tex_levels(out) != 1 || gpu::tex_layers(out) != 1) return no(1, "more than one level or layer");
+    if (!gpu::tex_has_storage(out)) return no(2, "no storage usage");
     const VkFormat fmt = gpu::tex_vk_format(out);
-    if (!direct_format_ok(fmt)) return false;
+    if (!direct_format_ok(fmt)) return no(3, "a format DLSS does not write linearly, or sRGB");
     const int32_t x0 = static_cast<int32_t>(std::lround(o.x * o.sc)), y0 = static_cast<int32_t>(std::lround(o.y * o.sc));
-    if (x0 < 0 || y0 < 0 || x0 + static_cast<int32_t>(size.width) > o.img_w || y0 + static_cast<int32_t>(size.height) > o.img_h) return false;
+    if (x0 < 0 || y0 < 0 || x0 + static_cast<int32_t>(size.width) > o.img_w || y0 + static_cast<int32_t>(size.height) > o.img_h)
+        return no(4, "the region is not inside the image");
     gpu::tex_ensure_current(out, f);
     const VkImageView view = gpu::tex_attachment_view(out, 0, 0, 1, fmt);
     if (!view) return false;
@@ -500,8 +513,9 @@ bool run_sdk(Frame& f, Upscaler u, NetGpu& n, const DlssEval& e, const extras::T
     VkDescriptorSet set = f.alloc_set(t->prep_set_layout());
     if (!set) return false;
     extras::TemporalImage direct_img;
-    const bool use_direct = try_direct && direct_output(f, out_tex, *out_region, out, &direct_img);   // its layout change before the barrier
-    if (!use_direct && !ensure(n.sdk[3], out, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss sdk output")) return false;
+    const bool use_direct = try_direct && direct_output(f, e, out_tex, *out_region, out, &direct_img);   // its layout change before the barrier
+    if (use_direct) retire(n.sdk[3]);   // a scratch output from an earlier frame (another upscaler, or a frame the copy ran) is not needed
+    else if (!ensure(n.sdk[3], out, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss sdk output")) return false;
     gpu::memory_barrier(f.cb);
     for (int i = 0; i < (use_direct ? 3 : 4); ++i) to_general(f, n.sdk[i]);
     extras::TaauPrepFrame p = prep;

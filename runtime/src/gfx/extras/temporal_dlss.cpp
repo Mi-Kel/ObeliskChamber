@@ -293,7 +293,7 @@ public:
         c.motionVectorsJittered = sl::Boolean::eFalse;
         if (s.constants(c, *frame, vp) != sl::Result::eOk) return fail_frame(s, vp, "slSetConstants");
         sl::Resource col = resource(f.color), dep = resource(f.depth), mv = resource(f.motion), out = resource(f.output);
-        const sl::Extent in_ext{0, 0, f.render.width, f.render.height}, out_ext{f.output.x, f.output.y, f.out.width, f.out.height};
+        const sl::Extent in_ext{0, 0, f.render.width, f.render.height}, out_ext{f.output.y, f.output.x, f.out.width, f.out.height};   // sl::Extent is {top, left, ...}
         sl::ResourceTag tags[4] = {sl::ResourceTag(&col, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
                                    sl::ResourceTag(&dep, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
                                    sl::ResourceTag(&mv, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
