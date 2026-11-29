@@ -241,14 +241,14 @@ NX_HOT void v_f3e_nc(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, i
 #endif
     v_f3e_ref(d, pn, pm, idx, op, dbl, n);
 }
-NX_SLOW int v_f3v_try_ref(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
+static inline __attribute__((noinline, cold)) int v_f3v_try_ref(V128 *d, const V128 *pn, const V128 *pm, int op, int dbl, int n) {
     V128 t = *d;
     v_f3v_ref(&t, pn, pm, op, dbl, n);
     if (nx_hasnan(&t, dbl, n)) return 0;
     nx_vst(d, t);
     return 1;
 }
-NX_SLOW int v_f3e_try_ref(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int dbl, int n) {
+static inline __attribute__((noinline, cold)) int v_f3e_try_ref(V128 *d, const V128 *pn, const V128 *pm, int idx, int op, int dbl, int n) {
     V128 t = *d;
     v_f3e_ref(&t, pn, pm, idx, op, dbl, n);
     if (nx_hasnan(&t, dbl, n)) return 0;
