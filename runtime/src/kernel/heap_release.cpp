@@ -33,8 +33,13 @@
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/module.h"
-#include "nxrt/nvn_backend.h"
 #include "nxrt/write_watch.h"
+
+// From nxrt/nvn_backend.h (gfx/nvn/api_memory.cpp). Declared here so the kernel sources don't need the Vulkan headers that nvn_backend.h
+// pulls in.
+namespace nxrt::nvn {
+bool pool_storage_overlaps(uint64_t lo, uint64_t size);
+}
 
 namespace nxrt::kernel {
 namespace {
