@@ -14,11 +14,13 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <new>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <vector>
 
 #include "nxrt/config.h"
 #include "nxrt/cpu_limit.h"
@@ -142,6 +144,34 @@ inline void q_commit() {
     if (++g_q->unpublished >= g_batch) q_publish();
 }
 
+// ---- [nvn] barrier_coalesce: back-to-back vkCmdPipelineBarrier2 records made as one call --------------------------------------------------
+// NVIDIA: "Group barriers in one call to vkCmdPipelineBarrier2(): the worst case can be picked instead of going through each barrier"
+// (developer.nvidia.com/blog/advanced-api-performance-barriers). The render thread records about two barrier calls at a pass boundary
+// (prepare_textures, then ensure_pass); here the worker holds a barrier record back and folds the next one into it, then makes the call
+// before any other record, at the end of every batch (so a sync still finds every call made) and when the next one may not join:
+//   - another command buffer or other dependency flags;
+//   - the same image as one held (its layout changes must stay in order);
+//   - `safe` (and `images` when a memory or buffer barrier is involved): the new barrier's first scope meets a held barrier's second
+//     scope. Two calls in a row form a dependency chain there (the second waits for what the first waited for); in one call they do not,
+//     so such a pair is never joined.
+//   - `images`: two image-only calls on different images are joined even when their scopes meet. Each image barrier's first scope comes
+//     from that image's own tracked last use, so no image relies on the chain through another image's barrier. Not exact in the Vulkan
+//     sense: an A/B mode, to see what the chain rule leaves on the table.
+// off (default) | safe | images. Read once.
+int barrier_coalesce_mode() {
+    static const int m = [] {
+        std::string v = config_get_str("nvn", "barrier_coalesce", "off");
+        for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const int r = v == "safe" ? 1 : v == "images" ? 2 : 0;
+        if (r) NXLOG_I(kTag, "[nvn] barrier_coalesce = %s: back-to-back barrier calls are made as one", r == 1 ? "safe" : "images");
+        return r;
+    }();
+    return m;
+}
+void x_Dep(const uint8_t* p);
+void held_add(VkCommandBuffer cb, const VkDependencyInfo& di);
+void held_flush();
+
 void worker_main() {
     log_set_thread_name("nvn-rec");
     diag_register_thread("nvn-rec", nullptr);
@@ -172,11 +202,20 @@ void worker_main() {
             }
         }
         const auto w0 = std::chrono::steady_clock::now();
+        const bool coalesce = barrier_coalesce_mode() != 0;
         while (t < p) {
             const Hdr* h = reinterpret_cast<const Hdr*>(q.mem + t % kRingBytes);
-            if (h->exec) h->exec(reinterpret_cast<const uint8_t*>(h + 1));
+            if (coalesce && h->exec == &x_Dep) {
+                struct D { VkCommandBuffer cb; VkDependencyInfo di; };   // A_Dep's layout (defined below)
+                const D* a = reinterpret_cast<const D*>(h + 1);
+                held_add(a->cb, a->di);
+            } else if (h->exec) {
+                if (coalesce) held_flush();
+                h->exec(reinterpret_cast<const uint8_t*>(h + 1));
+            }
             t += h->size;
         }
+        if (coalesce) held_flush();   // every call of the batch is made before the producer can see it done
         q.tail.store(t, std::memory_order_release);   // once per batch: the producer reads it only at a sync or when the ring looks full
         q.worker_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count()),
                               std::memory_order_relaxed);
@@ -246,6 +285,96 @@ void do_sync() {
 CMDQ_PLAIN_LIST(CMDQ_DECL)
 CMDQ_DEEP_LIST(CMDQ_DECL)
 CMDQ_SYNC_LIST(CMDQ_DECL)
+
+// [nvn] barrier_coalesce (see barrier_coalesce_mode above)
+struct HeldDep {
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    VkDependencyFlags flags = 0;
+    std::vector<VkMemoryBarrier2> mem;
+    std::vector<VkBufferMemoryBarrier2> buf;
+    std::vector<VkImageMemoryBarrier2> img;
+    VkPipelineStageFlags2 dst = 0;   // the held barriers' second scopes, expanded
+    uint32_t calls = 0;
+};
+HeldDep g_held;                                       // worker thread only
+std::atomic<uint64_t> g_bc_calls{0}, g_bc_made{0}, g_bc_chain{0}, g_bc_same{0};   // calls seen, calls made, joins refused (chain, same image)
+
+constexpr VkPipelineStageFlags2 kAllStages = ~VkPipelineStageFlags2{0};
+constexpr VkPipelineStageFlags2 kGraphicsStages =
+    VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+    VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT |
+    VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
+    VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT |
+    VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT | VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT |
+    VK_PIPELINE_STAGE_2_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_DENSITY_PROCESS_BIT_EXT;
+// A stage mask with its meta stages spelled out. `first`: a first scope (BOTTOM_OF_PIPE there means every stage), else a second scope
+// (TOP_OF_PIPE there means every stage). The other meta stage adds nothing. Unknown or large stage groups count as everything.
+VkPipelineStageFlags2 expand(VkPipelineStageFlags2 m, bool first) {
+    if (m & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) return kAllStages;
+    if (first ? (m & VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT) : (m & VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)) return kAllStages;
+    if (m & VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT) m |= kGraphicsStages;
+    if (m & VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT) m |= VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_RESOLVE_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+    if (m & (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_RESOLVE_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT))
+        m |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    return m & ~(VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
+}
+
+void held_flush() {
+    HeldDep& h = g_held;
+    if (!h.calls) return;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.dependencyFlags = h.flags;
+    di.memoryBarrierCount = static_cast<uint32_t>(h.mem.size());
+    di.pMemoryBarriers = h.mem.data();
+    di.bufferMemoryBarrierCount = static_cast<uint32_t>(h.buf.size());
+    di.pBufferMemoryBarriers = h.buf.data();
+    di.imageMemoryBarrierCount = static_cast<uint32_t>(h.img.size());
+    di.pImageMemoryBarriers = h.img.data();
+    real_vkCmdPipelineBarrier2(h.cb, &di);
+    g_bc_made.fetch_add(1, std::memory_order_relaxed);
+    h.mem.clear();
+    h.buf.clear();
+    h.img.clear();
+    h.dst = 0;
+    h.calls = 0;
+}
+
+// Folds the barrier record into the held one when it may join (see above); else makes the held call and holds this one.
+void held_add(VkCommandBuffer cb, const VkDependencyInfo& di) {
+    HeldDep& h = g_held;
+    g_bc_calls.fetch_add(1, std::memory_order_relaxed);
+    VkPipelineStageFlags2 src = 0, dst = 0;
+    for (uint32_t i = 0; i < di.memoryBarrierCount; ++i) src |= di.pMemoryBarriers[i].srcStageMask, dst |= di.pMemoryBarriers[i].dstStageMask;
+    for (uint32_t i = 0; i < di.bufferMemoryBarrierCount; ++i) src |= di.pBufferMemoryBarriers[i].srcStageMask, dst |= di.pBufferMemoryBarriers[i].dstStageMask;
+    for (uint32_t i = 0; i < di.imageMemoryBarrierCount; ++i) src |= di.pImageMemoryBarriers[i].srcStageMask, dst |= di.pImageMemoryBarriers[i].dstStageMask;
+    if (h.calls) {
+        bool join = h.cb == cb && h.flags == di.dependencyFlags;
+        for (uint32_t i = 0; join && i < di.imageMemoryBarrierCount; ++i)
+            for (const VkImageMemoryBarrier2& o : h.img)
+                if (o.image == di.pImageMemoryBarriers[i].image) {
+                    join = false;
+                    g_bc_same.fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+        if (join && (expand(src, true) & h.dst)) {
+            const bool images_only = !di.memoryBarrierCount && !di.bufferMemoryBarrierCount && h.mem.empty() && h.buf.empty();
+            if (!(barrier_coalesce_mode() == 2 && images_only)) {
+                join = false;
+                g_bc_chain.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (!join) held_flush();
+    }
+    h.cb = cb;
+    h.flags = di.dependencyFlags;
+    h.mem.insert(h.mem.end(), di.pMemoryBarriers, di.pMemoryBarriers + di.memoryBarrierCount);
+    h.buf.insert(h.buf.end(), di.pBufferMemoryBarriers, di.pBufferMemoryBarriers + di.bufferMemoryBarrierCount);
+    h.img.insert(h.img.end(), di.pImageMemoryBarriers, di.pImageMemoryBarriers + di.imageMemoryBarrierCount);
+    h.dst |= expand(dst, false);
+    ++h.calls;
+}
+
 #undef CMDQ_DECL
 
 // ---- plain wrappers ---------------------------------------------------------------------------------------------------------------
@@ -471,7 +600,7 @@ void VKAPI_PTR w_vkCmdBindVertexBuffers2(VkCommandBuffer cb, uint32_t first, uin
     q_commit();
 }
 
-// vkCmdPipelineBarrier2
+// vkCmdPipelineBarrier2 (worker_main reads this layout for [nvn] barrier_coalesce)
 struct A_Dep { VkCommandBuffer cb; VkDependencyInfo di; };
 void x_Dep(const uint8_t* p) { auto* a = reinterpret_cast<const A_Dep*>(p); real_vkCmdPipelineBarrier2(a->cb, &a->di); }
 void VKAPI_PTR w_vkCmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo* di) {
@@ -700,10 +829,17 @@ void maybe_log_stats() {
     const double secs = std::chrono::duration<double>(now - g_stat_t0).count();
     if (secs < 10.0) return;
     NXLOG_I(kTag, "deferred recording: %.1f s, %llu submissions: %.0f records/s (%.1f MB/s), %llu waits for the worker (%.2f ms/s waited), "
-            "worker busy %.1f ms/s, %llu ring-full waits, %llu calls run directly (unknown pNext), %llu ring rewinds ([nvn] replay_ring_rewind)",
+            "worker busy %.1f ms/s, %llu ring-full waits, %llu calls run directly (unknown pNext), %llu ring rewinds ([nvn] replay_ring_rewind)%s",
             secs, static_cast<unsigned long long>(g_stat_scopes), q.records / secs, q.bytes / secs / 1048576.0, static_cast<unsigned long long>(q.syncs),
             q.sync_ns / 1e6 / secs, q.worker_ns.exchange(0) / 1e6 / secs, static_cast<unsigned long long>(q.full_waits),
-            static_cast<unsigned long long>(q.fallbacks), static_cast<unsigned long long>(g_rewinds));
+            static_cast<unsigned long long>(q.fallbacks), static_cast<unsigned long long>(g_rewinds), [&] {
+                static thread_local char b[160];
+                b[0] = 0;
+                if (barrier_coalesce_mode())
+                    std::snprintf(b, sizeof b, "; barrier calls %.0f/s made as %.0f/s ([nvn] barrier_coalesce; joins refused: %.0f/s chain, %.0f/s same image)",
+                                  g_bc_calls.exchange(0) / secs, g_bc_made.exchange(0) / secs, g_bc_chain.exchange(0) / secs, g_bc_same.exchange(0) / secs);
+                return static_cast<const char*>(b);
+            }());
     q.records = q.bytes = q.syncs = q.sync_ns = q.full_waits = q.fallbacks = 0;
     g_rewinds = 0;
     g_stat_scopes = 0;
