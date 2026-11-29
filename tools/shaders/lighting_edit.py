@@ -15,8 +15,8 @@ The edits:
   fake_loops   The translator turns the shader's jump tables (BRX) into a chain of compares and gotos, and the structuring step
                then wraps an if/else in a do-while that runs at most twice, steered by flags, so the else can be reached again.
                The driver cannot see that the flag paths exclude each other, so values set under one flag stay live across the
-               loop's back edge, which costs registers (the shader is limited by registers per thread). Three such loops (two
-               sun-shadow cascade switches, the light-type switch inside the light loop) become plain blocks: each body still
+               loop's back edge, which costs registers (the shader is limited by registers per thread). Four such loops (a sun-
+               shadow cascade switch and its inner loop, a second cascade switch, the light-type switch inside the light loop) become plain blocks: each body still
                runs once, in the same order. Exact. Off by default (--edits) until measured.
   sun_shadows  The sun shadow filter reads 25 samples per pixel. Five spread-out samples are read first; the full 25 are
                read only where those five disagree (the soft edge of a shadow). Not exact: a shadow thinner than the
@@ -26,7 +26,7 @@ A shader this was not written for is left alone: the edit is applied only to a m
 --allow-untested), and only when every anchor it expects is found. Measured on an RTX 3090 Ti at 4K DLAA: the pass went
 from 1.85 ms to 1.30 ms and a walk through the town from 88.3 to 90.9 fps, with matching screenshots.
 
-usage: lighting_edit.py --spirv <shader cache>/spirv --out <shader cache>/edited [--spirv-cross exe] [--glslang exe]
+usage: lighting_edit.py --spirv <shader cache>/spirv --out <shader cache>/edited [--spirv-cross exe] [--glslang exe] [--edits a,b,..]
        lighting_edit.py --self-test
 Exit code 0: done (a shader left alone is not an error; the lines say what happened). 1: bad arguments or missing tools.
 """
@@ -215,7 +215,9 @@ def _block_end(src, o):
 
 
 def edit_fake_loops(src):
-    """Each do { if (..) {A} else {B} [if (flag) { continue; } ...] } while (flags); listed in _FAKE_LOOPS becomes { if (..) {A} {B} }."""
+    """Each do { if (..) {A} else {B} [if (flag) { continue; } ...] } while (flags); listed in _FAKE_LOOPS becomes { if (..) {A} {B} }.
+    The checks below prove the shape, not that A always sets a flag that makes the test false and B clears it again: that was read off the
+    TESTED module (reviewed in PR #259), which the result-id anchors stand for. Do not use it with --allow-untested on another module."""
     drop, repl = set(), {}
     for close, nbreak in _FAKE_LOOPS:
         hits = [i for i, l in enumerate(src) if l.strip() == close]
