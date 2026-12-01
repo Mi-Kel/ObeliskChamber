@@ -286,8 +286,9 @@ GuestFn import_fn_fast(uint32_t import_id, const char** name_out, uint64_t* targ
     const GuestFn fn = fn_lookup(target);
     if (!fn) return nullptr;
     const uintptr_t h = reinterpret_cast<uintptr_t>(fn);
-    if (nx_fn_flat_host && h > nx_fn_flat_host && h - nx_fn_flat_host <= UINT32_MAX)
-        e->fast[sym].store((uint64_t(ep) << 32) | uint32_t(h - nx_fn_flat_host), std::memory_order_relaxed);
+    // a function the 32-bit slot cannot hold (outside the image: none today) takes dispatch_call, with its per-thread cache, as before
+    if (!nx_fn_flat_host || h <= nx_fn_flat_host || h - nx_fn_flat_host > UINT32_MAX) return nullptr;
+    e->fast[sym].store((uint64_t(ep) << 32) | uint32_t(h - nx_fn_flat_host), std::memory_order_relaxed);
     return fn;
 }
 
