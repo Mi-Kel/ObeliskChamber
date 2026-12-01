@@ -19,6 +19,7 @@
 #include "nxrt/config.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
+#include "nxrt/nxmodule.h"
 
 // The flat table of the main module's functions, under C names: one entry per 4-byte guest slot of [kMainBase, kMainBase +
 // kFlatSpan), the function as an offset from nx_fn_flat_host (0: not a registered function). Generated code built with a cxx.h that
@@ -166,6 +167,7 @@ void fn_register(uint64_t guest_addr, GuestFn fn) {
             t->slots[h].fn.store(fn, std::memory_order_release);
             flat_put(guest_addr, fn);
             g_fn_epoch.fetch_add(1, std::memory_order_release);      // a replaced function: the per-thread caches may hold the old one
+            detail::import_fast_invalidate();                         // and so may host_import's ([core] import_fast)
             return;
         }
         if (!a) break;
@@ -197,6 +199,7 @@ void fn_clear() {
     g_table.store(nullptr);
     if (nx_fn_flat) std::memset(nx_fn_flat, 0, kFlatSpan);
     g_fn_epoch.fetch_add(1, std::memory_order_release);
+    detail::import_fast_invalidate();
     g_all_tables.clear();
     g_fn_count = 0;
     std::lock_guard<std::mutex> l2(g_byhost_lock);

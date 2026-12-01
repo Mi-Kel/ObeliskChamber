@@ -21,6 +21,8 @@
 #include "nxrt/log.h"
 #include "nxrt/module.h"
 
+extern "C" uintptr_t nx_fn_flat_host;   // dispatch.cpp: the base the flat call table's 32-bit offsets are relative to
+
 namespace nxrt {
 namespace {
 
@@ -30,6 +32,9 @@ struct Entry {
     const NxModule* nx = nullptr;
     Module* image = nullptr;
     std::unique_ptr<std::atomic<uint64_t>[]> cache;   // per DynSym: resolved target, 0 = not resolved yet
+    // per DynSym, [core] import_fast only: the lifted host function behind the target, packed as (epoch << 32) | offset from
+    // nx_fn_flat_host (dispatch.cpp's flat table encoding). Valid while the epoch equals g_fast_epoch; 0 = none.
+    std::unique_ptr<std::atomic<uint64_t>[]> fast;
     size_t ncache = 0;
 };
 
@@ -39,6 +44,9 @@ std::unique_ptr<Entry> g_owned[kMaxListed];           // owns the entries, regis
 std::atomic<Entry*> g_list[kMaxListed];               // the same, for lock-free readers: entries [0, g_count) are valid
 std::atomic<size_t> g_count{0};
 std::atomic<Entry*> g_by_index[kMaxModules];
+// [core] import_fast: bumped whenever a resolved import may point elsewhere (a function replaced, an override, the caches cleared),
+// which retires every Entry::fast slot at once without touching them. Starts at 1 so a zeroed slot never matches.
+std::atomic<uint32_t> g_fast_epoch{1};
 // Imports through the registry, counted per thread slot: every guest thread calls host_import many times a frame, and one shared
 // counter made each call contend for the same cache line (main and the job workers at once). Summed when read.
 struct alignas(64) ImportSlot { std::atomic<uint64_t> n{0}; };
@@ -74,6 +82,7 @@ void invalidate_caches_locked() {
         Entry* e = g_list[k].load();
         for (size_t i = 0; i < e->ncache; i++) e->cache[i].store(0, std::memory_order_relaxed);
     }
+    g_fast_epoch.fetch_add(1, std::memory_order_acq_rel);   // after the clear: a fill that reads the new epoch resolves afresh
     std::lock_guard<std::mutex> lk(g_type_lock);
     g_type_cache.clear();
 }
@@ -155,6 +164,7 @@ RegResult nxmodule_register(Module* image, const NxModule* nx, uint32_t abi_vers
     e->image = image;
     e->ncache = static_cast<size_t>(nx->nsyms);
     e->cache = std::make_unique<std::atomic<uint64_t>[]>(e->ncache ? e->ncache : 1);
+    e->fast = std::make_unique<std::atomic<uint64_t>[]>(e->ncache ? e->ncache : 1);
     g_by_index[nx->index].store(e.get(), std::memory_order_release);
     size_t n = g_count.load();
     g_list[n].store(e.get(), std::memory_order_release);
@@ -256,6 +266,31 @@ uint64_t import_resolve_named(uint32_t import_id, const char** name_out) {
     return import_resolve(import_id);
 }
 
+GuestFn import_fn_fast(uint32_t import_id, const char** name_out, uint64_t* target_out) {
+    Entry* e = by_index(NX_IMPORT_MODULE(import_id));
+    const uint32_t sym = NX_IMPORT_SYM(import_id);
+    if (e && sym < e->ncache) {
+        const uint64_t v = e->fast[sym].load(std::memory_order_relaxed);
+        if (uint32_t(v) && uint32_t(v >> 32) == g_fast_epoch.load(std::memory_order_relaxed)) {
+            *name_out = e->nx->syms[sym].name;          // set: a slot is filled only for a named symbol
+            *target_out = 0;
+            return reinterpret_cast<GuestFn>(nx_fn_flat_host + uint32_t(v));
+        }
+    }
+    // Miss: resolve as host_import always did, then remember the lifted function behind the target. The epoch is read before the
+    // resolution, so a replacement or invalidation that lands meanwhile leaves the slot stale (it never matches) rather than wrong.
+    const uint32_t ep = g_fast_epoch.load(std::memory_order_acquire);
+    const uint64_t target = import_resolve_named(import_id, name_out);
+    *target_out = target;
+    if (!target || hle_is_thunk(target) || !e || sym >= e->ncache || !e->nx->syms[sym].name) return nullptr;
+    const GuestFn fn = fn_lookup(target);
+    if (!fn) return nullptr;
+    const uintptr_t h = reinterpret_cast<uintptr_t>(fn);
+    if (nx_fn_flat_host && h > nx_fn_flat_host && h - nx_fn_flat_host <= UINT32_MAX)
+        e->fast[sym].store((uint64_t(ep) << 32) | uint32_t(h - nx_fn_flat_host), std::memory_order_relaxed);
+    return fn;
+}
+
 uint64_t import_resolve(uint32_t import_id) {
     Entry* e = by_index(NX_IMPORT_MODULE(import_id));
     uint32_t sym = NX_IMPORT_SYM(import_id);
@@ -286,6 +321,8 @@ void import_cache_invalidate() {
 uint64_t import_calls() { return import_calls_sum(); }
 
 namespace detail {
+void import_fast_invalidate() { g_fast_epoch.fetch_add(1, std::memory_order_acq_rel); }
+
 // On every call of an import: 2.3 % of the game's main thread in a profile as an atomic add behind a thread_local with a dynamic
 // initialiser. The slot is this thread's own while fewer than kImportSlots threads make imports, so a plain load and store count the same;
 // threads that share a slot may lose a count now and then (the number is a statistic: the end-of-run summary and a gauge).

@@ -62,6 +62,11 @@ const char* import_name(uint32_t import_id);
 uint64_t import_resolve(uint32_t import_id);
 // import_resolve and import_name in one lookup (host_import's path: every cross-module call of the game goes through it).
 uint64_t import_resolve_named(uint32_t import_id, const char** name);
+// [core] import_fast: the lifted host function host_import(c, import_id) would run, from a per-(module, symbol) slot that skips
+// import_resolve_named and dispatch_call's lookups once filled. nullptr when the target is not a lifted function (an HLE thunk or a
+// logging stub) or not known: *target then holds what import_resolve_named answered (0 for an unknown id), for dispatch_call.
+// *name is set either way.
+GuestFn import_fn_fast(uint32_t import_id, const char** name, uint64_t* target);
 // Guest address of a DynSym of a registered module (ABI 3: DynSym.value as is), 0 if it is not defined.
 uint64_t nxmodule_symbol_address(const NxModule* nx, int sym);
 // The typeinfo address behind filter `filter` (> 0) of an FDE of module `nx`: types[fde.type_first + filter - 1], or, when that slot
@@ -77,6 +82,7 @@ void import_cache_invalidate();                    // forget every resolved impo
 uint64_t import_calls();
 namespace detail {
 void count_import();      // abi_glue.cpp: host_import bookkeeping
+void import_fast_invalidate();   // dispatch.cpp: a lifted function was replaced or the table cleared (retires import_fn_fast's slots)
 }
 
 }  // namespace nxrt

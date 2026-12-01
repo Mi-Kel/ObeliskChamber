@@ -411,3 +411,62 @@ NXTEST(resume_and_eh_pointers_kept) {
     CHECK(got->resume[1].pad == kA + 0x180);
     CHECK(got->eh == nullptr);
 }
+
+// [core] import_fast (import_fn_fast): the slot is filled on the first call, hit afterwards, and retired by every change that can
+// move the import elsewhere. host_import reads the switch once per process, so the slot path is tested directly here.
+NXTEST(import_fast_fills_then_hits) {
+    Reset guard;
+    register_shared_pair();
+    const char* name = nullptr;
+    uint64_t target = 1;
+    nxrt::GuestFn fn = nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target);   // miss: resolved, slot filled
+    CHECK(fn == fb);
+    CHECK(target == kB + 0x100);
+    CHECK(name && std::strcmp(name, "shared") == 0);
+    name = nullptr;
+    target = 1;
+    fn = nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target);                 // hit
+    CHECK(fn == fb);
+    CHECK_EQ(target, 0u);
+    CHECK(name && std::strcmp(name, "shared") == 0);
+}
+
+NXTEST(import_fast_retired_by_function_replacement) {
+    Reset guard;
+    register_shared_pair();
+    const char* name = nullptr;
+    uint64_t target = 0;
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target) == fb);
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target) == fb);
+    nxrt::fn_register(kB + 0x100, fc);                                              // a native replacement at the same address
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target) == fc);
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target) == fc);
+}
+
+NXTEST(import_fast_retired_by_override) {
+    Reset guard;
+    register_shared_pair();
+    nxrt::hle_register("shared", h_shared);
+    const char* name = nullptr;
+    uint64_t target = 0;
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target) == fb);
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target) == fb);
+    nxrt::module_override_symbol("shared");                                         // now an HLE thunk: no slot, dispatch_call runs it
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(0, 0), &name, &target) == nullptr);
+    CHECK(nxrt::hle_is_thunk(target));
+    ::Ctx c{};
+    nxrt::dispatch_call(&c, target);
+    CHECK_EQ(c.x[0], 0x77u);
+}
+
+NXTEST(import_fast_unknown_and_stub_ids) {
+    Reset guard;
+    register_shared_pair();
+    const char* name = nullptr;
+    uint64_t target = 1;
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(9, 0), &name, &target) == nullptr);    // module index not registered
+    CHECK_EQ(target, 0u);
+    target = 1;
+    CHECK(nxrt::import_fn_fast(NX_IMPORT_ID(1, 5), &name, &target) == nullptr);    // symbol out of range
+    CHECK_EQ(target, 0u);
+}

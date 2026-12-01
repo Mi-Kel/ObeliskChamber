@@ -10,6 +10,7 @@
 #include <mutex>
 #include <set>
 
+#include "nxrt/config.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
@@ -32,9 +33,17 @@ void call_indirect(Ctx* c, uint64_t addr) { nxrt::dispatch_call(c, addr); }
 // module. The registry (nxmodule.cpp) names the import and finds its target: a function another lifted module defines, else the HLE
 // handler or logging stub of that name.
 void host_import(Ctx* c, uint32_t import_id) {
+    // [core] import_fast (off by default, under A/B): a call into a lifted function of another module (the SDK) runs it straight from a
+    // per-import slot instead of resolving the import and then looking the address up in dispatch_call (flat table miss for the SDK,
+    // then the per-thread hash cache). Import glue was 2.6% of the main thread in a desktop profile (Nov 28). HLE targets still go
+    // through dispatch_call, which does their bookkeeping.
+    static const bool fast = nxrt::config_get_bool("core", "import_fast", false);
     const char* name = nullptr;
-    const uint64_t target = nxrt::import_resolve_named(import_id, &name);
-    if (!target) {
+    uint64_t target = 0;
+    nxrt::GuestFn fn = nullptr;
+    if (fast) fn = nxrt::import_fn_fast(import_id, &name, &target);
+    else target = nxrt::import_resolve_named(import_id, &name);
+    if (!fn && !target) {
         char what[96];
         snprintf(what, sizeof what, "host_import with an unknown import id (module %u, symbol %u)", NX_IMPORT_MODULE(import_id), NX_IMPORT_SYM(import_id));
         nxrt::trap(what, import_id);
@@ -44,7 +53,8 @@ void host_import(Ctx* c, uint32_t import_id) {
     const uint64_t saved_from = c->import_from;
     c->in_import = name;
     c->import_from = c->x[30] - 4;
-    nxrt::dispatch_call(c, target);
+    if (fn) fn(c);
+    else nxrt::dispatch_call(c, target);
     c->in_import = saved_name;
     c->import_from = saved_from;
 }
