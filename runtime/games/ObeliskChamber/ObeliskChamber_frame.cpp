@@ -123,6 +123,8 @@ struct State {
     std::atomic<bool> tick{true};               // a 30 Hz step falls in this frame
     std::atomic<bool> cloth_match{true};        // [fefw] cloth_gravity = match (default)
     std::atomic<bool> cloth_logged{false};
+    bool portrait_smooth = false;               // [fefw] portrait_smooth (#282)
+    std::atomic<uint64_t> portrait_steps{0};
     float tick_acc = 0.0f;                      // main thread (frame_step)
     // on a cache line of its own, apart from the read-mostly per-frame fields above, so the worker threads' counter adds do not
     // invalidate on / skip / s on every other core (metrist38, fefw-recomp #89)
@@ -505,6 +507,10 @@ std::mutex g_spine_mu;
 std::unordered_map<uint64_t, float> g_spine_acc;   // manager -> clock frames since its last 30 Hz step; under g_spine_mu
 std::atomic<bool> g_spine_tried{false};
 void spine_mgr_wrap(::Ctx* c) {
+    if (st().portrait_smooth) {   // [fefw] portrait_smooth: called every frame; the pose hook below makes each call a full step
+        g_spine_orig(c);
+        return;
+    }
     const uint64_t mgr = c->x[0];
     uint64_t clock = 0;
     float step = 0.f;
@@ -527,6 +533,31 @@ void spine_mgr_wrap(::Ctx* c) {
     float now = 0.f;
     if (vrd(clock + 0x68, &now) && now == use) std::memcpy(reinterpret_cast<void*>(clock + 0x68), &step, 4);
 }
+// ---- talk portraits (Spine) posed every frame: [fefw] portrait_smooth (#282, off by default) -------------------------------------------
+// The other way round from the 30 Hz hold above: the manager is called every frame (spine_mgr_wrap passes it through), and every call of
+// the wrapper (0x1947dd0, s9 = the frame's time in seconds, x19 = the portrait) is made a full step. The site is the instruction after
+// `fdiv s8, 1.0, fps` (s8 = 1 / the skeleton's fps, +0x358), right before the accumulator (+0x35c) is loaded and the frame's time added:
+// the hook sets the accumulator to 0 and s8 to the frame's time (at most 4 of the skeleton's steps), so `acc >= s8` always holds and the
+// wrapper applies the animation state, updates the world transform and advances the state by the frame's time (+ the game's own 0.0001).
+// The in-between `AnimationState::update(0.0001)` with no apply, which caused #205's half-closed lids, is no longer made. Head and body
+// curves move smoothly at 60 and 120; blinks and mouth shapes are image swaps and look the same. A frame time of 0 (a paused clock) is a
+// step of 0: the pose is applied and the state moves the game's 0.0001, as the in-between call did, but with the apply.
+constexpr uint32_t kSpinePose = 0x1947e20;
+void hook_spine_pose(::Ctx* c, uint64_t, void*) {
+    State& s = st();
+    const float nominal = c->v[8].f[0];
+    const float dt = c->v[9].f[0];
+    const uint64_t acc_at = c->x[19] + 0x35c;
+    if (!(nominal > 0.0f && nominal < 1.0f) || !(dt >= 0.0f && dt < 1.0f) || !mem::is_mapped(acc_at, 4)) return;
+    const float zero = 0.0f;
+    std::memcpy(reinterpret_cast<void*>(acc_at), &zero, 4);
+    c->v[8].f[0] = std::min(dt, 4.0f * nominal);
+    const uint64_t n = s.portrait_steps.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n == 1 || n == 1000 || n == 100000 || n == 10000000)
+        NXLOG_I(kTag, "portrait_smooth: %llu portrait poses at the frame's time (this one %.2f ms, the skeleton's step %.2f ms)",
+                static_cast<unsigned long long>(n), static_cast<double>(dt) * 1e3, static_cast<double>(nominal) * 1e3);
+}
+
 void spine_try_install() {
     if (g_spine_tried.exchange(true)) return;
     const uint64_t at = st().base + kSpineManager;
@@ -552,7 +583,14 @@ void frame_install(uint64_t base) {
         if (g != "accel" && g != "match") NXLOG_W(kTag, "[fefw] cloth_gravity = %s: not match or accel, match is used", g.c_str());
         s.cloth_match.store(g != "accel");
     }
+    s.portrait_smooth = config_get_bool("fefw", "portrait_smooth", false);
     size_t n = 0;
+    if (s.portrait_smooth) {
+        const bool ok = hook_add_inline(base + kSpinePose, &hook_spine_pose) != 0;
+        n += ok ? 1 : 0;
+        NXLOG_I(kTag, "[fefw] portrait_smooth = 1: talk portraits (Spine) posed every frame at the frame's time%s",
+                ok ? " (needs a game built with the site 0x1947e20 in main.sites)" : ": the hook could not be added, portraits stay at 30 Hz steps");
+    }
     for (const MovkSite& m : kMovk) n += hook_add_inline(base + m.off + 4, &hook_movk, const_cast<MovkSite*>(&m)) ? 1 : 0;
     struct { uint32_t off; InlineHookFn fn; } const items[] = {
         {kClothPhase, hook_cloth_phase}, {kClothBlend, hook_cloth_blend}, {kClothDamp, hook_cloth_damp}, {kClothWind, hook_cloth_wind},
