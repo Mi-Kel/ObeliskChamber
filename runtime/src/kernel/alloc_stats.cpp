@@ -427,9 +427,11 @@ void on_frame() {
 void install_alloc_stats() {
     g_threshold_ms = static_cast<double>(config_get_int("diag", "alloc_stats", 0));
     g_stats = g_threshold_ms > 0;
-    g_small = config_get_bool("memory", "small_alloc", false);
+    const int64_t small = config_get_int("memory", "small_alloc", 0);   // 1: on; 2: only the wrappers (to measure their own cost)
+    g_small = small == 1;
+    const bool wrap_only = small == 2;
     g_small_cap = static_cast<uint64_t>(std::max<int64_t>(16, config_get_int("memory", "small_alloc_mb", 256))) << 20;
-    if (!g_stats && !g_small) return;
+    if (!g_stats && !g_small && !wrap_only) return;
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_tick_us = 1e6 / static_cast<double>(f.QuadPart);
@@ -444,6 +446,7 @@ void install_alloc_stats() {
         NXLOG_I("alloc", "[memory] small_alloc: the game's nn::mem::StandardAllocator requests of 64 bytes or less are served natively (cap %llu MiB)",
                 (unsigned long long)(g_small_cap >> 20));
     }
+    if (wrap_only) NXLOG_I("alloc", "[memory] small_alloc = 2: the nn::mem::StandardAllocator imports are wrapped, and every call goes to the SDK");
     diag_set_frame_stats_hook(on_frame);
     if (g_stats) {
         NXLOG_I("alloc", "[diag] alloc_stats = %.0f: nn::mem::StandardAllocator calls are counted and timed; frames of %.0f ms or more are logged (tag alloc)",
