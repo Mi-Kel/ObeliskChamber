@@ -457,7 +457,7 @@ Rules:
 | `fs` | `exefs` | the build's `FEFW_EXEFS_DEFAULT` | `NXRT_FS_EXEFS` | `game-build/fefw/src/fefw_main.cpp` | ObeliskChamber.exe: the ExeFS folder the six NSOs are mapped from (`--exefs` sets it too). |
 | `fs` | `main` | the build's `FEFW_MAIN_DEFAULT` | `NXRT_FS_MAIN` | `game-build/fefw/src/fefw_main.cpp` | ObeliskChamber.exe: main as an uncompressed NSO (the console's main is ZBIC-compressed, which the NSO loader cannot read; ObeliskChamber.exe refuses it). Empty: `<exefs>\main`. `--main` sets it too. |
 | `album` | `dir` | `album` | `NXRT_ALBUM_DIR` | `src/services/album.cpp` | Folder the game's photos (caps:su SaveScreenShotEx0/1/2) are written to, one PNG per photo named by the local date and time (`YYYY-MM-DD_HH-MM-SS-mmm.png`). A relative path is taken from the exe's folder. Created when the first photo is saved. |
-| `fatal` | `report_path` | unset (`<exe path without extension>_fatal.txt`) | `NXRT_FATAL_REPORT_PATH` | `src/services/logfault.cpp` | Fatal-error report file. Once the key is set, even to empty, its value is used. Empty: no file is written. |
+| `fatal` | `report_path` | unset (`<exe path without extension>_fatal.txt`) | `NXRT_FATAL_REPORT_PATH` | `src/services/logfault.cpp` | Fatal-error report file. Once the key is set in the ini, even to empty, its value is used. Empty (in the ini): no file is written. An empty `NXRT_FATAL_REPORT_PATH` counts as not set, like every empty variable. |
 | `fatal` | `terminate` | `true` | `NXRT_FATAL_TERMINATE` | `src/services/logfault.cpp` | `true` ends the process with exit code 5 after a fatal report. `false` returns. |
 | `net` | `offline` | `true` | `NXRT_NET_OFFLINE` | `src/services/network.cpp` | `true`: no connection, no friends and no BCAT data (the start-up log line says so). |
 | `pl` | `font_dir` | empty | `NXRT_PL_FONT_DIR` | `src/services/pl.cpp` | Folder searched first for `DejaVuSans.ttf` and the shared font dumps. Empty: the search goes on to `fonts\` next to the exe, then `assets\fonts\` under the working directory, then the exe's folder. |
@@ -834,7 +834,7 @@ mods = mods
 dir = game/dlc
 
 [fatal]
-; report_path is not listed: once set, even empty, it replaces the default report file.
+; report_path is not listed: once set in the ini, even empty, it replaces the default report file.
 terminate = true
 
 [net]
