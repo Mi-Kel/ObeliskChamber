@@ -119,8 +119,11 @@ pub fn strip_order_prefix(name: &str) -> &str {
 /// A value from the game's ObeliskChamber.ini, read as the runtime reads it (src/diag/config.cpp: sections and keys ignore case, a
 /// quoted value verbatim, `;`/`#` comments after whitespace). The environment (NXRT_<SECTION>_<KEY>) wins, as in the game.
 pub fn game_setting(game_dir: &Path, section: &str, key: &str) -> Option<String> {
+    // an empty variable counts as not set, as in the game
     if let Ok(v) = std::env::var(format!("NXRT_{}_{}", section.to_uppercase(), key.to_uppercase())) {
-        return Some(v.trim().to_string());
+        if !v.is_empty() {
+            return Some(v.trim().to_string());
+        }
     }
     let text = fs::read(game_dir.join("ObeliskChamber.ini")).ok()?;
     let text = String::from_utf8_lossy(&text);

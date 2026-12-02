@@ -1161,7 +1161,7 @@ fn romfs_count(dir: &Path, go: &dyn Fn(u64) -> bool) -> Option<(u64, u64)> {
 /// logged either way, to compare dumps. After metrist38/fefw-recomp #300 (GPL-3), with the game's own threshold and setting.
 /// Ok(false): paused while counting.
 fn check_romfs(r: &Runner, p: &Paths) -> Result<bool, String> {
-    let set = std::env::var("NXRT_FS_ROMFS_FILES").ok().or_else(|| {
+    let set = std::env::var("NXRT_FS_ROMFS_FILES").ok().filter(|v| !v.is_empty()).or_else(|| {
         let text = fs::read_to_string(crate::settings::game_ini(&p.game_dir)).ok()?;
         crate::ini::Ini::parse(&text).get("fs", "romfs_files")
     });

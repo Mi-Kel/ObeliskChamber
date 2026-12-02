@@ -67,10 +67,10 @@ struct Found {
     const char* source;
 };
 
-// env > ini > nothing. Does not touch g_seen. A variable that is defined but empty counts as not set: a parent process can hand one
-// down (PowerShell turns a $null passed to [Environment]::SetEnvironmentVariable into ""), and tools/perf/ab_run.ps1 cleared the
-// other side's keys that way, so that side read e.g. pool_mirror_mb = "" (cap 0) instead of the ini (#265). Inside this process
-// _putenv_s(name, "") already removes the variable.
+// env > ini > nothing. Does not touch g_seen. A variable that is defined but empty counts as not set. A parent process can hand one
+// down: in a #265 A/B the side that set nothing got NXRT_NVN_POOL_MIRROR_MB defined but empty after tools/perf/ab_run.ps1 cleared it
+// (a child process was seen getting `NAME=`), and read pool_mirror_mb = "" (cap 0) instead of the ini. Inside this process
+// _putenv_s(name, "") already removes the variable. src/diag/log.cpp reads the [log] variables the same way.
 Found lookup(const std::string& section, const std::string& key) {
     std::string env = config_env_name(section.c_str(), key.c_str());
     if (const char* e = std::getenv(env.c_str()); e && *e) return {true, e, "env"};
