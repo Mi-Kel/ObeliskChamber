@@ -25,14 +25,20 @@ NXTEST(mid_card_gets_a_quarter) {
     CHECK_EQ(mirror_cap(4 * GiB, -1).bytes, 1024 * MiB);      // 4 GiB is enough
 }
 
+NXTEST(four_gb_card_gets_512_mib) {   // #265: "4 GB" cards report a little under 4 GiB
+    CHECK_EQ(mirror_cap(3871 * MiB, -1).bytes, 512 * MiB);   // RTX 3050 Laptop
+    CHECK_EQ(mirror_cap(4 * GiB - 1, -1).bytes, 512 * MiB);
+    CHECK_EQ(mirror_cap(3 * GiB, -1).bytes, 512 * MiB);
+}
+
 NXTEST(small_or_unknown_card_gets_no_copies) {
-    CHECK_EQ(mirror_cap(4 * GiB - 1, -1).bytes, 0ull);
+    CHECK_EQ(mirror_cap(3 * GiB - 1, -1).bytes, 0ull);
     CHECK_EQ(mirror_cap(2 * GiB, -1).bytes, 0ull);
     CHECK_EQ(mirror_cap(0, -1).bytes, 0ull);
 }
 
 NXTEST(explicit_value_wins) {
-    CHECK_EQ(mirror_cap(2 * GiB, 512).bytes, 512 * MiB);      // even under 4 GiB
+    CHECK_EQ(mirror_cap(2 * GiB, 512).bytes, 512 * MiB);      // even under 3 GiB
     CHECK_EQ(mirror_cap(24 * GiB, 4096).bytes, 4096 * MiB);   // even over 2048
     CHECK_EQ(mirror_cap(24 * GiB, 0).bytes, 0ull);            // 0 turns the copies off
     CHECK_EQ(mirror_cap(16 * GiB, -1, true).bytes, 0ull);     // integrated GPU: none by default
