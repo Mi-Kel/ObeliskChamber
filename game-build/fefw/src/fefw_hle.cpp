@@ -290,6 +290,8 @@ extern "C" int nx_hle_cull_cylinder_box_raw(uint64_t volume, uint64_t box) { ret
 // Slot memory comes from the runtime's kernel region (nx_small_chunk) in 4 MiB chunks cut into 64 KiB pages of one size each; a page table
 // over that region tells Free, Reallocate and GetSizeOf whether a pointer is ours and its size. Slots are never given back to the game's
 // heap; FEFW_HLE_SMALL_ALLOC_MB (default 256) caps them, after which small requests go to the original as before.
+extern "C" void f_750015d330(Ctx* c);   // the sdk module's StandardAllocator::Allocate(size, alignment), as replaced below (lifted code)
+
 namespace {
 
 constexpr uint64_t kSaRegion = 0x7E00000000ull;      // the runtime's kernel region (runtime/include/nxrt/memory.h kKernelBase / kKernelSize)
@@ -325,7 +327,7 @@ void sa_lock() {
 void sa_unlock() { __atomic_store_n(&g_sa.lock, 0, __ATOMIC_RELEASE); }
 
 bool sa_enabled() {
-    int v = __atomic_load_n(&g_sa_on, __ATOMIC_RELAXED);
+    int v = __atomic_load_n(&g_sa_on, __ATOMIC_ACQUIRE);   // g_sa_cap is written before the release store below
     if (v < 0) {
         const char* e = getenv("FEFW_HLE_SMALL_ALLOC");
         v = e && e[0] == '1';
@@ -383,6 +385,8 @@ uint64_t sa_alloc(int cls) {
         return reinterpret_cast<uint64_t>(s);
     }
     if (tc.bump[cls] + sa_slot_bytes(cls) > tc.bump_end[cls]) {   // 48-byte slots leave 16 bytes unused at the end of a page
+        if (__atomic_load_n(&g_sa_full, __ATOMIC_RELAXED) && !__atomic_load_n(&g_sa.head[cls], __ATOMIC_RELAXED))
+            return 0;                                             // full and nothing freed to take: the original, without the lock
         sa_lock();
         if (SaSlot* h = g_sa.head[cls]) {                         // a batch freed by any thread
             SaSlot* t = h;
@@ -430,9 +434,14 @@ inline int sa_class(uint64_t size, uint64_t align) {
     return static_cast<int>((size - 1) >> 4);
 }
 
-// Allocate: x0 = this, x1 = size (x2 = alignment for the aligned form); returns x0.
+constexpr uint64_t kSaMainBase = 0x7100000000ull;     // the game's own module (main): runtime/include/nxrt/memory.h kMainBase up to kRemoteBase
+constexpr uint64_t kSaMainEnd = 0x7200000000ull;
+
+// Allocate: x0 = this, x1 = size, x2 = alignment; returns x0. Only calls from the game's own code (the return address in x30 inside main)
+// get slots, as the runtime wrappers of the imports did: an allocator the SDK keeps for itself may sit on a region it hands to a service or
+// the GPU, where a block from elsewhere would be wrong. Free, Reallocate and GetSizeOf answer for slots whoever calls them.
 inline void sa_allocate(Ctx* c, void (*orig)(Ctx*), uint64_t align) {
-    const int cls = sa_enabled() ? sa_class(c->x[1], align) : -1;
+    const int cls = sa_enabled() && c->x[30] - kSaMainBase < kSaMainEnd - kSaMainBase ? sa_class(c->x[1], align) : -1;
     if (cls >= 0)
         if (const uint64_t p = sa_alloc(cls)) {
             c->x[0] = p;
@@ -456,8 +465,9 @@ extern "C" void nx_hle_sa_free(Ctx* c, void (*orig)(Ctx*)) {
     orig(c);
 }
 // nn::mem::StandardAllocator::Reallocate(void*, size_t): x1 = the block, x2 = the new size; returns x0. For a slot: the same slot when
-// the size still fits, nullptr and the slot freed for size 0 (as realloc), else a block from the original (Reallocate of nullptr, which
-// allocates) with the slot's bytes copied, and the slot freed; when that fails the slot stays valid and nullptr is returned.
+// the size still fits, nullptr and the slot freed for size 0 (as realloc), else a block from Allocate(size, 16) (f_750015d330, this
+// replacement: the size is over 64, so the lifted original serves it) with the slot's bytes copied, and the slot freed; when that fails the
+// slot stays valid and nullptr is returned.
 extern "C" void nx_hle_sa_reallocate(Ctx* c, void (*orig)(Ctx*)) {
     int cls;
     const uint64_t p = c->x[1], size = c->x[2];
@@ -474,8 +484,9 @@ extern "C" void nx_hle_sa_reallocate(Ctx* c, void (*orig)(Ctx*)) {
         c->x[0] = p;
         return;
     }
-    c->x[1] = 0;
-    orig(c);
+    c->x[1] = size;   // x0 is still the allocator
+    c->x[2] = 16;
+    f_750015d330(c);
     const uint64_t q = c->x[0];
     if (!q) return;
     memcpy(reinterpret_cast<void*>(q), reinterpret_cast<const void*>(p), sa_slot_bytes(cls));
