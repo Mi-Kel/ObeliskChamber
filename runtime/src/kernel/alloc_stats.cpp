@@ -112,7 +112,7 @@ struct Central {
 } g_central;
 struct SmallTag {};
 TlCounts<3, SmallTag> g_small_counts;   // 0: served here, 1: freed here, 2: passed to the SDK at the cap (per thread: no shared line per call)
-std::atomic<bool> g_cap_logged{false};
+std::atomic<bool> g_small_full{false};   // sticky: the cap is reached or the kernel region gave no chunk (no lock per call after that)
 
 struct Cache {
     Slot* head[kClasses] = {};
@@ -134,14 +134,18 @@ bool ours(uint64_t p, int* cls) {
 // A new page of size `cls` for this thread's bump range (central lock held by the caller).
 bool new_page_locked(int cls, Cache& tc) {
     if (g_central.pages_bytes + kSmallPage > g_small_cap) {
-        if (!g_cap_logged.exchange(true))
-            NXLOG_W("alloc", "[memory] small_alloc: the cap of %llu MiB is reached; small requests go to the SDK from now on",
+        g_small_full.store(true, std::memory_order_relaxed);
+        NXLOG_W("alloc", "[memory] small_alloc: the cap of %llu MiB is reached; small requests go to the SDK from now on",
                     (unsigned long long)(g_small_cap >> 20));
         return false;
     }
     if (g_central.chunk_next == g_central.chunk_end) {
         const uint64_t c = mem::alloc_kernel(kChunk, kSmallPage);
-        if (!c) return false;
+        if (!c) {
+            g_small_full.store(true, std::memory_order_relaxed);
+            NXLOG_W("alloc", "[memory] small_alloc: the kernel region has no room for more slots; small requests go to the SDK from now on");
+            return false;
+        }
         g_central.chunk_next = c;
         g_central.chunk_end = c + kChunk;
     }
@@ -163,7 +167,8 @@ uint64_t small_alloc(int cls) {
         tc.n[cls]--;
         return reinterpret_cast<uint64_t>(s);
     }
-    if (tc.bump[cls] + slot_bytes(cls) > tc.bump_end[cls]) {   // 48-byte slots leave 16 bytes unused at the end of a page
+    if (tc.bump[cls] + slot_bytes(cls) > tc.bump_end[cls]) {
+        if (g_small_full.load(std::memory_order_relaxed)) return 0;   // full: the SDK serves it, without the central lock   // 48-byte slots leave 16 bytes unused at the end of a page
         AcquireSRWLockExclusive(&g_central.lk);
         if (Slot* h = g_central.head[cls]) {   // take a batch freed by any thread
             Slot* t = h;
@@ -207,7 +212,7 @@ void small_free(uint64_t p, int cls) {
 
 // The size class for a request, or -1 when the SDK should serve it.
 int small_class(uint64_t size, uint64_t align) {
-    if (size == 0 || size > 64 || align > 16 || (align & (align - 1))) return -1;
+    if (size == 0 || size > 64 || align == 0 || align > 16 || (align & (align - 1))) return -1;   // alignment 0: the SDK's answer
     return static_cast<int>((size - 1) >> 4);
 }
 
@@ -423,7 +428,7 @@ void install_alloc_stats() {
     g_threshold_ms = static_cast<double>(config_get_int("diag", "alloc_stats", 0));
     g_stats = g_threshold_ms > 0;
     g_small = config_get_bool("memory", "small_alloc", false);
-    g_small_cap = static_cast<uint64_t>(std::max<int64_t>(16, config_get_int("memory", "small_alloc_mb", 512))) << 20;
+    g_small_cap = static_cast<uint64_t>(std::max<int64_t>(16, config_get_int("memory", "small_alloc_mb", 256))) << 20;
     if (!g_stats && !g_small) return;
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
