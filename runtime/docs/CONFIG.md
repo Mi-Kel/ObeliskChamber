@@ -6,7 +6,7 @@ Rules:
 
 - Section and key names are case-insensitive.
 - Ini syntax: `[section]` lines, then `key = value`. A `;` or `#` that follows whitespace starts a comment. A quoted value is taken verbatim.
-- The environment variable for a key is `NXRT_` plus the upper-case section, an underscore, and the upper-case key, with every non-alphanumeric character replaced by `_`. Example: `[diag] watchdog_seconds` is `NXRT_DIAG_WATCHDOG_SECONDS`.
+- The environment variable for a key is `NXRT_` plus the upper-case section, an underscore, and the upper-case key, with every non-alphanumeric character replaced by `_`. Example: `[diag] watchdog_seconds` is `NXRT_DIAG_WATCHDOG_SECONDS`. An environment variable that is defined but empty counts as not set (the ini value or the default is used); to make a text key empty, set it to empty in the ini.
 - Integers accept decimal and `0x` hex. Booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`. Doubles must parse completely. Text that does not parse keeps the default.
 - About 20 s after the first frame, the log gets a warning (`config:`) for every ini line that has no effect: a key in the wrong section (the warning names the section where the game reads it) or a key that is not known (misspelt). Known keys are the ones the code reads by name plus the rows of this table (`cmake/config_keys.cmake` lists them at build time), so a known key that is read only in some modes or scenes is not warned about. A key the code reads through a variable has to be listed here to count as known.
 

@@ -67,10 +67,13 @@ struct Found {
     const char* source;
 };
 
-// env > ini > nothing. Does not touch g_seen.
+// env > ini > nothing. Does not touch g_seen. A variable that is defined but empty counts as not set: a parent process can hand one
+// down (PowerShell turns a $null passed to [Environment]::SetEnvironmentVariable into ""), and tools/perf/ab_run.ps1 cleared the
+// other side's keys that way, so that side read e.g. pool_mirror_mb = "" (cap 0) instead of the ini (#265). Inside this process
+// _putenv_s(name, "") already removes the variable.
 Found lookup(const std::string& section, const std::string& key) {
     std::string env = config_env_name(section.c_str(), key.c_str());
-    if (const char* e = std::getenv(env.c_str())) return {true, e, "env"};
+    if (const char* e = std::getenv(env.c_str()); e && *e) return {true, e, "env"};
     std::lock_guard<std::mutex> g(g_mu);
     auto it = g_ini.find(canon_id(section, key));
     if (it != g_ini.end()) return {true, it->second, "ini"};

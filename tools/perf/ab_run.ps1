@@ -51,6 +51,13 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path   # the game runs in the run folder: a relative path would land there
 $runDir = Split-Path -Parent $Ini
 
+# Sets an environment variable, or removes it for $null. [Environment]::SetEnvironmentVariable($n, $null) from PowerShell passes "" and
+# leaves the variable defined but empty, which the runtime used to read as set (a key only one side sets read as "" on the other side).
+function Set-Env([string]$n, $v) {
+    if ($null -eq $v) { Remove-Item -Path ("Env:" + $n) -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable($n, [string]$v) }
+}
+
 function Parse-Vars([string]$spec) {
     $h = [ordered]@{}
     foreach ($part in ($spec -split ';')) {
@@ -87,7 +94,7 @@ function Run-One([int]$v, [string]$label) {
         $saved[$n] = [Environment]::GetEnvironmentVariable($n)
     }
     try {
-        foreach ($n in $allNames) { [Environment]::SetEnvironmentVariable($n, $null) }
+        foreach ($n in $allNames) { Set-Env $n $null }
         $tag = "{0}-{1}" -f $label, (Get-Date -Format "HHmmssfff")
         foreach ($kv in $vars[$v].GetEnumerator()) { [Environment]::SetEnvironmentVariable($kv.Key, $kv.Value.Replace("{run}", $tag)) }
         [Environment]::SetEnvironmentVariable("NXRT_TEST_SCRIPT", $Route)
@@ -115,7 +122,7 @@ function Run-One([int]$v, [string]$label) {
         if (-not (Test-Path $log)) { Write-Warning "no log at $log"; return $null }
         return $log
     } finally {
-        foreach ($kv in $saved.GetEnumerator()) { [Environment]::SetEnvironmentVariable($kv.Key, $kv.Value) }
+        foreach ($kv in $saved.GetEnumerator()) { Set-Env $kv.Key $kv.Value }
     }
 }
 
