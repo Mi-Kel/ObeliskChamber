@@ -23,6 +23,7 @@ void (*blocked_hook_here())();
 }  // namespace nxrt::kernel::detail
 
 namespace nxrt::kernel {
+void install_alloc_stats();                       // [diag] alloc_stats: nn::mem::StandardAllocator calls counted in slow frames (alloc_stats.cpp)
 void install_thread_diag();                       // [kernel] thread_log: nn::os thread creation / core queries logged (thread_diag.cpp)
 void thread_diag_note_created(uint32_t handle);   // svcCreateThread: the handle it made, for the nn::os::CreateThread log line
 void install_host_placement();                    // [sched] render_place / place_log (host_place.cpp)

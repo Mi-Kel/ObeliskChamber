@@ -131,6 +131,7 @@ void diag_progress();                  // a heartbeat that is not a frame: long 
 void diag_frame_tick();                // call once per presented frame (or any heartbeat)
 void diag_frame_tick_nolisten();       // the same without calling the frame listener (the test tooling's own boundary)
 void diag_set_frame_listener(void (*fn)());   // called by diag_frame_tick after counting (test tooling's frame source "tick"); null removes it
+void diag_set_frame_stats_hook(void (*fn)());  // also called by diag_frame_tick, before the listener: per-frame diagnostics ([diag] alloc_stats)
 uint64_t diag_frame_count();
 uint32_t watchdog_fire_count();
 // Extra sections of the freeze dump: each function returns text (it must never block: the process may be frozen). Registered once at start-up.

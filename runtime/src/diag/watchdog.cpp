@@ -389,13 +389,16 @@ bool watchdog_running() { return g_running.load(); }
 
 namespace {
 std::atomic<void (*)()> g_frame_listener{nullptr};
+std::atomic<void (*)()> g_frame_stats{nullptr};
 }
 void diag_set_frame_listener(void (*fn)()) { g_frame_listener.store(fn); }
+void diag_set_frame_stats_hook(void (*fn)()) { g_frame_stats.store(fn); }
 void diag_progress() { g_progress.fetch_add(1, std::memory_order_relaxed); }
 void diag_frame_tick_nolisten() { g_frames.fetch_add(1, std::memory_order_relaxed); }
 void diag_frame_tick() {
     g_frames.fetch_add(1, std::memory_order_relaxed);
     soak_note_frame();
+    if (auto fn = g_frame_stats.load(std::memory_order_acquire)) fn();
     if (auto fn = g_frame_listener.load(std::memory_order_acquire)) fn();
 }
 
