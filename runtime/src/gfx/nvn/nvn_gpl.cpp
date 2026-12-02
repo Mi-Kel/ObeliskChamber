@@ -17,7 +17,6 @@
 // part and teaches the prediction (the flags are added to the set that later programs get ahead).
 //
 // Pipelines whose exact key is in the key file are built whole by the prewarm (nvn_prewarm.cpp) and never reach this file.
-#include "nxrt/kernel.h"
 
 #include <algorithm>
 #include <array>

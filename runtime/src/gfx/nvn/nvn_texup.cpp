@@ -22,7 +22,6 @@
 
 #include <nxrt/config.h>
 #include <nxrt/cpu_limit.h>
-#include <nxrt/kernel.h>
 #include <nxrt/log.h>
 #include <nxrt/memory.h>
 
