@@ -41,6 +41,7 @@
 #include "nxrt/kernel.h"
 #include "nxrt/svc.h"
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/jc2_mouse.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/hooks.h"
@@ -498,6 +499,7 @@ void vib_sink(uint32_t slot, int hand, const hid::VibrationValue& v, void*) {
     nvn::backend_flush_caches();                    // the pipeline cache; this path does not shut the back end down
     nxrt::load_log_flush();                         // a load still open: its breakdown line
     nxrt::session_log("session at exit");          // the whole session's frame times (fps, 1% and 0.1% lows)
+    nxrt::prof_sampler_stop();                     // the sampling profiler's last samples (TerminateProcess skips the runtime's shutdown)
     nxrt::log_flush();
     nxrt::profile_flush();                          // profile-guided builds: the counters (TerminateProcess skips the profile runtime's atexit)
     if (tt::enabled() && !tt::finished()) tt::end_run(code, verdict, message);     // writes result.json, then terminates
