@@ -105,6 +105,9 @@ int nx_site_midhook(Ctx *NX_NOESC c, uint64_t addr);
 int nx_hook_entry(Ctx *NX_NOESC c, uint64_t addr);
 /* Diagnostics of a failed STXR (bits < 0: the monitor was not open on that address). May be a no-op. */
 void stx_diag(Ctx *NX_NOESC c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, int bits);
+/* Committed read-write memory for native routines that hand guest-visible blocks out (fefw_hle.cpp's small allocations): `bytes` from the
+ * kernel region, 64 KiB aligned, never freed. 0 when the region is full. */
+uint64_t nx_small_chunk(uint64_t bytes);
 
 /* One lifted function of a module and its guest address. */
 typedef struct { uint64_t addr; void (*fn)(Ctx *); } FnEntry;

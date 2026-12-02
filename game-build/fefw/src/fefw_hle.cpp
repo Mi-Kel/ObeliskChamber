@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <emmintrin.h>
 #include <nxrecomp/ctx.h>
 #include "zstd.h"
@@ -276,3 +277,216 @@ extern "C" void nx_hle_cull_cylinder_box(Ctx* c, void (*orig)(Ctx*)) {
 // For the test program (recomp/tests): the two tests by their arguments.
 extern "C" int nx_hle_cull_view_box_raw(uint64_t volume, uint64_t box) { return cull_view_box(volume, box); }
 extern "C" int nx_hle_cull_cylinder_box_raw(uint64_t volume, uint64_t box) { return cull_cylinder_box(volume, box); }
+
+// ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
+// The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so
+// every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. FEFW_HLE_SMALL_ALLOC=1 turns it on (off by
+// default: everything goes to the lifted original). Requests of 64 bytes or less with alignment 16 or less are served from 16/32/48/64-byte
+// slots; anything else, and any pointer that is not one of ours, goes to the lifted original unchanged. The freeze on the frame before a
+// loading screen makes 8-12 million such calls (desktop, Dec 2 2026), and the runtime-side wrappers of the same idea ([memory] small_alloc)
+// halved it but cost 2-3% walking fps in their thunk round trips, which this avoids.
+// Each thread keeps free lists per size and trades batches of 256 with a central list, so a thread that frees what another allocated does
+// not grow without bound (thread caches with batch transfer to a central free list, as in TCMalloc's design: idea only, no code taken).
+// Slot memory comes from the runtime's kernel region (nx_small_chunk) in 4 MiB chunks cut into 64 KiB pages of one size each; a page table
+// over that region tells Free, Reallocate and GetSizeOf whether a pointer is ours and its size. Slots are never given back to the game's
+// heap; FEFW_HLE_SMALL_ALLOC_MB (default 256) caps them, after which small requests go to the original as before.
+namespace {
+
+constexpr uint64_t kSaRegion = 0x7E00000000ull;      // the runtime's kernel region (runtime/include/nxrt/memory.h kKernelBase / kKernelSize)
+constexpr uint64_t kSaRegionSize = 0x100000000ull;
+constexpr uint64_t kSaPage = 64ull << 10;
+constexpr uint64_t kSaChunk = 4ull << 20;
+constexpr int kSaClasses = 4;                         // 16, 32, 48, 64 bytes
+constexpr uint32_t kSaBatch = 256;
+constexpr uint32_t kSaCacheMax = 2 * kSaBatch;
+
+uint8_t g_sa_page[kSaRegionSize / kSaPage];           // 0: not ours; 1..4: slot size / 16
+struct SaSlot { SaSlot* next; };
+struct SaCentral {
+    int lock = 0;
+    SaSlot* head[kSaClasses] = {};
+    uint64_t chunk_next = 0, chunk_end = 0, pages_bytes = 0;
+} g_sa;
+int g_sa_full = 0;                                    // sticky: the cap is reached or the runtime gave no chunk
+int g_sa_on = -1;
+uint64_t g_sa_cap = 0;
+
+struct SaCache {
+    SaSlot* head[kSaClasses];
+    uint32_t n[kSaClasses];
+    uint64_t bump[kSaClasses], bump_end[kSaClasses];
+};
+thread_local SaCache t_sa;                            // zero-initialised, no constructor
+
+void sa_lock() {
+    while (__atomic_exchange_n(&g_sa.lock, 1, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(&g_sa.lock, __ATOMIC_RELAXED)) _mm_pause();
+}
+void sa_unlock() { __atomic_store_n(&g_sa.lock, 0, __ATOMIC_RELEASE); }
+
+bool sa_enabled() {
+    int v = __atomic_load_n(&g_sa_on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_SMALL_ALLOC");
+        v = e && e[0] == '1';
+        const char* m = getenv("FEFW_HLE_SMALL_ALLOC_MB");
+        long mb = m ? strtol(m, nullptr, 10) : 256;
+        if (mb < 16) mb = 16;
+        g_sa_cap = static_cast<uint64_t>(mb) << 20;
+        __atomic_store_n(&g_sa_on, v, __ATOMIC_RELEASE);
+    }
+    return v != 0;
+}
+
+inline uint64_t sa_slot_bytes(int cls) { return 16ull * static_cast<uint64_t>(cls + 1); }
+
+inline bool sa_ours(uint64_t p, int* cls) {
+    if (p - kSaRegion >= kSaRegionSize) return false;
+    const uint8_t v = g_sa_page[(p - kSaRegion) / kSaPage];
+    if (!v) return false;
+    *cls = v - 1;
+    return true;
+}
+
+// A new page of size `cls` for this thread's bump range (lock held).
+bool sa_new_page_locked(int cls, SaCache& tc) {
+    if (g_sa.pages_bytes + kSaPage > g_sa_cap) {
+        __atomic_store_n(&g_sa_full, 1, __ATOMIC_RELAXED);
+        fprintf(stderr, "fefw_hle: small allocations: the cap of %llu MiB is reached; small requests go to the SDK from now on\n",
+                static_cast<unsigned long long>(g_sa_cap >> 20));
+        return false;
+    }
+    if (g_sa.chunk_next == g_sa.chunk_end) {
+        const uint64_t c = nx_small_chunk(kSaChunk);
+        if (!c || c - kSaRegion >= kSaRegionSize || kSaRegionSize - (c - kSaRegion) < kSaChunk || (c & (kSaPage - 1))) {
+            __atomic_store_n(&g_sa_full, 1, __ATOMIC_RELAXED);
+            fprintf(stderr, "fefw_hle: small allocations: no memory from the runtime; small requests go to the SDK from now on\n");
+            return false;
+        }
+        g_sa.chunk_next = c;
+        g_sa.chunk_end = c + kSaChunk;
+    }
+    const uint64_t pg = g_sa.chunk_next;
+    g_sa.chunk_next += kSaPage;
+    g_sa.pages_bytes += kSaPage;
+    __atomic_store_n(&g_sa_page[(pg - kSaRegion) / kSaPage], static_cast<uint8_t>(cls + 1), __ATOMIC_RELEASE);
+    tc.bump[cls] = pg;
+    tc.bump_end[cls] = pg + kSaPage;
+    return true;
+}
+
+uint64_t sa_alloc(int cls) {
+    SaCache& tc = t_sa;
+    if (SaSlot* s = tc.head[cls]) {
+        tc.head[cls] = s->next;
+        tc.n[cls]--;
+        return reinterpret_cast<uint64_t>(s);
+    }
+    if (tc.bump[cls] + sa_slot_bytes(cls) > tc.bump_end[cls]) {   // 48-byte slots leave 16 bytes unused at the end of a page
+        sa_lock();
+        if (SaSlot* h = g_sa.head[cls]) {                         // a batch freed by any thread
+            SaSlot* t = h;
+            uint32_t n = 1;
+            while (n < kSaBatch && t->next) {
+                t = t->next;
+                n++;
+            }
+            g_sa.head[cls] = t->next;
+            sa_unlock();
+            t->next = nullptr;
+            tc.head[cls] = h->next;
+            tc.n[cls] = n - 1;
+            return reinterpret_cast<uint64_t>(h);
+        }
+        const bool ok = !__atomic_load_n(&g_sa_full, __ATOMIC_RELAXED) && sa_new_page_locked(cls, tc);
+        sa_unlock();
+        if (!ok) return 0;
+    }
+    const uint64_t p = tc.bump[cls];
+    tc.bump[cls] += sa_slot_bytes(cls);
+    return p;
+}
+
+void sa_free(uint64_t p, int cls) {
+    SaCache& tc = t_sa;
+    SaSlot* s = reinterpret_cast<SaSlot*>(p);
+    s->next = tc.head[cls];
+    tc.head[cls] = s;
+    if (++tc.n[cls] <= kSaCacheMax) return;
+    SaSlot* h = tc.head[cls];   // give the first kSaBatch back
+    SaSlot* t = h;
+    for (uint32_t i = 1; i < kSaBatch; i++) t = t->next;
+    tc.head[cls] = t->next;
+    tc.n[cls] -= kSaBatch;
+    sa_lock();
+    t->next = g_sa.head[cls];
+    g_sa.head[cls] = h;
+    sa_unlock();
+}
+
+// The size class of a request, or -1 for the original.
+inline int sa_class(uint64_t size, uint64_t align) {
+    if (size == 0 || size > 64 || align == 0 || align > 16 || (align & (align - 1))) return -1;
+    return static_cast<int>((size - 1) >> 4);
+}
+
+// Allocate: x0 = this, x1 = size (x2 = alignment for the aligned form); returns x0.
+inline void sa_allocate(Ctx* c, void (*orig)(Ctx*), uint64_t align) {
+    const int cls = sa_enabled() ? sa_class(c->x[1], align) : -1;
+    if (cls >= 0)
+        if (const uint64_t p = sa_alloc(cls)) {
+            c->x[0] = p;
+            return;
+        }
+    orig(c);
+}
+
+}  // namespace
+
+// nn::mem::StandardAllocator::Allocate(size_t, size_t alignment); Allocate(size_t) passes alignment 16 and branches here.
+extern "C" void nx_hle_sa_allocate_aligned(Ctx* c, void (*orig)(Ctx*)) { sa_allocate(c, orig, c->x[2]); }
+// nn::mem::StandardAllocator::Free(void*): x1 = the block. Slots are only ever handed out while the switch is on, so the page table
+// answers even after it (it is read once).
+extern "C" void nx_hle_sa_free(Ctx* c, void (*orig)(Ctx*)) {
+    int cls;
+    if (sa_ours(c->x[1], &cls)) {
+        sa_free(c->x[1], cls);
+        return;
+    }
+    orig(c);
+}
+// nn::mem::StandardAllocator::Reallocate(void*, size_t): x1 = the block, x2 = the new size; returns x0. For a slot: the same slot when
+// the size still fits, nullptr and the slot freed for size 0 (as realloc), else a block from the original (Reallocate of nullptr, which
+// allocates) with the slot's bytes copied, and the slot freed; when that fails the slot stays valid and nullptr is returned.
+extern "C" void nx_hle_sa_reallocate(Ctx* c, void (*orig)(Ctx*)) {
+    int cls;
+    const uint64_t p = c->x[1], size = c->x[2];
+    if (!sa_ours(p, &cls)) {
+        orig(c);
+        return;
+    }
+    if (size == 0) {
+        sa_free(p, cls);
+        c->x[0] = 0;
+        return;
+    }
+    if (size <= sa_slot_bytes(cls)) {
+        c->x[0] = p;
+        return;
+    }
+    c->x[1] = 0;
+    orig(c);
+    const uint64_t q = c->x[0];
+    if (!q) return;
+    memcpy(reinterpret_cast<void*>(q), reinterpret_cast<const void*>(p), sa_slot_bytes(cls));
+    sa_free(p, cls);
+}
+// nn::mem::StandardAllocator::GetSizeOf(const void*) const: x1 = the block; returns x0.
+extern "C" void nx_hle_sa_get_size_of(Ctx* c, void (*orig)(Ctx*)) {
+    int cls;
+    if (sa_ours(c->x[1], &cls)) {
+        c->x[0] = sa_slot_bytes(cls);
+        return;
+    }
+    orig(c);
+}

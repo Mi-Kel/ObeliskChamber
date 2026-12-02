@@ -14,6 +14,7 @@ EXPORTS
     nx_site_midhook
     nx_hook_entry
     stx_diag
+    nx_small_chunk
     nx_catch_call
     ; the flat function table the lifted code reads at indirect call sites (recomp cxx.h, NX_INLINE_INDIRECT; runtime core/dispatch.cpp)
     nx_fn_flat DATA

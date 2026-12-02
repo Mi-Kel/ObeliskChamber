@@ -121,6 +121,11 @@ raw:
 extern "C" void nx_hle_zstd_multiframe(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 extern "C" void nx_hle_cull_view_box(Ctx *NX_NOESC c, void (*orig)(Ctx *));          // FEFW_HLE_CULL: 0 lifted, 1 native, 2 both compared
 extern "C" void nx_hle_cull_cylinder_box(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+// nn::mem::StandardAllocator (sdk): requests of 64 bytes or less from native slots (FEFW_HLE_SMALL_ALLOC=1), the rest to the original
+extern "C" void nx_hle_sa_allocate_aligned(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_sa_free(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_sa_reallocate(Ctx *NX_NOESC c, void (*orig)(Ctx *));
+extern "C" void nx_hle_sa_get_size_of(Ctx *NX_NOESC c, void (*orig)(Ctx *));
 
 namespace nx {
 

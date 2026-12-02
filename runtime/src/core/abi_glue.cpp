@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The runtime-provided half of the generated-code ABI (recomp/include/nxrecomp/ctx.h, ABI version 2, section "runtime-provided"):
-// call_indirect, host_import, guest_trap, guest_unimpl, guest_svc, guest_mrs, guest_msr, stx_diag. The rest of the section lives next
+// call_indirect, host_import, guest_trap, guest_unimpl, guest_svc, guest_mrs, guest_msr, stx_diag, nx_small_chunk. The rest of the section lives next
 // to its subsystem: nx_site_inline / nx_site_midhook / nx_hook_entry in hooks.cpp, nx_catch_call in eh/catch_call.cpp, and the
 // registration of the lifted module tables (NxModule) in nxmodule.cpp.
 // Pattern from smo-recomp runtime/core/hostrt.c (host_import with in_import bookkeeping, stx_diag, guest_trap / guest_unimpl).
@@ -13,6 +13,7 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
+#include "nxrt/memory.h"
 #include "nxrt/module.h"
 #include "nxrt/nxmodule.h"
 #include "nxrt/svc.h"
@@ -85,6 +86,14 @@ void stx_diag(Ctx* c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, 
         NXLOG_W("guest", "STXR failing %llu times in f_%llx: addr=%llx expected=%llx seen=%llx new=%llx (%s%d)", static_cast<unsigned long long>(n),
                 static_cast<unsigned long long>(c->fn), static_cast<unsigned long long>(a), static_cast<unsigned long long>(expected),
                 static_cast<unsigned long long>(seen), static_cast<unsigned long long>(v), bits < 0 ? "monitor lost, " : "", bits < 0 ? -bits : bits);
+}
+
+// Memory for native routines that hand out guest-visible blocks (fefw_hle.cpp's small allocations): from the kernel region, never freed.
+uint64_t nx_small_chunk(uint64_t bytes) {
+    const uint64_t a = nxrt::mem::alloc_kernel(bytes, 64ull << 10);
+    NXLOG_I("alloc", "nx_small_chunk: %llu KiB at 0x%llx for native small allocations", static_cast<unsigned long long>(bytes >> 10),
+            static_cast<unsigned long long>(a));
+    return a;
 }
 
 }  // extern "C"

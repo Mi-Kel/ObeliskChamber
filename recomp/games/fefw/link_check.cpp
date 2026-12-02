@@ -24,11 +24,16 @@ void nx_site_inline(Ctx *, uint64_t) { std::abort(); }
 int nx_site_midhook(Ctx *, uint64_t) { std::abort(); }
 int nx_hook_entry(Ctx *, uint64_t) { std::abort(); }
 void stx_diag(Ctx *, uint64_t, uint64_t, uint64_t, uint64_t, int) {}
+uint64_t nx_small_chunk(uint64_t) { return 0; }
 void nx_catch_call(Ctx *, void (*)(Ctx *, uint64_t)) { std::abort(); }
 // game-build/fefw/src/fefw_hle.cpp (compiled into fefw.exe with the lifted libraries; recomp cxx.h): the lifted body is the fallback
 void nx_hle_zstd_multiframe(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_cull_view_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_cull_cylinder_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_sa_free(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_sa_reallocate(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_sa_get_size_of(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 
 extern const NxModule nxmod_main, nxmod_sdk, nxmod_subsdk0, nxmod_subsdk1, nxmod_subsdk2, nxmod_rtld;
 extern const uint32_t nxmod_main_abi, nxmod_sdk_abi, nxmod_subsdk0_abi, nxmod_subsdk1_abi, nxmod_subsdk2_abi, nxmod_rtld_abi;
