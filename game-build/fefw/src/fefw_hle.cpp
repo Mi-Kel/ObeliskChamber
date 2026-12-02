@@ -287,8 +287,10 @@ extern "C" int nx_hle_cull_cylinder_box_raw(uint64_t volume, uint64_t box) { ret
 // halved it but cost 2-3% walking fps in their thunk round trips, which this avoids.
 // Each thread keeps free lists per size and trades batches of 256 with a central list, so a thread that frees what another allocated does
 // not grow without bound (thread caches with batch transfer to a central free list, as in TCMalloc's design: idea only, no code taken).
-// Slot memory comes from the runtime's kernel region (nx_small_chunk) in 4 MiB chunks cut into 64 KiB pages of one size each; a page table
-// over that region tells Free, Reallocate and GetSizeOf whether a pointer is ours and its size. Slots are never given back to the game's
+// Slot memory comes from the runtime's kernel region (nx_small_chunk) in 4 MiB chunks cut into 64 KiB pages. A thread fills its page with
+// slots of every size in allocation order, as the SDK's heap keeps them: slots of one size per page cost 2.5-2.8% walking fps (desktop,
+// Dec 2 2026), likely from objects the game uses together no longer sitting together. A byte per 16 bytes of each page (host memory) holds
+// the size of the slot that starts there and tells Free, Reallocate and GetSizeOf whether a pointer is ours. Slots are never given back to the game's
 // heap; FEFW_HLE_SMALL_ALLOC_MB (default 256) caps them, after which small requests go to the original as before.
 extern "C" void f_750015d330(Ctx* c);   // the sdk module's StandardAllocator::Allocate(size, alignment), as replaced below (lifted code)
 
@@ -302,7 +304,8 @@ constexpr int kSaClasses = 4;                         // 16, 32, 48, 64 bytes
 constexpr uint32_t kSaBatch = 256;
 constexpr uint32_t kSaCacheMax = 2 * kSaBatch;
 
-uint8_t g_sa_page[kSaRegionSize / kSaPage];           // 0: not ours; 1..4: slot size / 16
+// Per 64 KiB page of ours: one byte per 16 bytes, the size of the slot that starts there (1..4: size / 16; 0: none). Null: not ours.
+uint8_t* g_sa_meta[kSaRegionSize / kSaPage];
 struct SaSlot { SaSlot* next; };
 struct SaCentral {
     int lock = 0;
@@ -316,7 +319,7 @@ uint64_t g_sa_cap = 0;
 struct SaCache {
     SaSlot* head[kSaClasses];
     uint32_t n[kSaClasses];
-    uint64_t bump[kSaClasses], bump_end[kSaClasses];
+    uint64_t bump, bump_end;                          // one page for every size: slots follow each other in allocation order
 };
 thread_local SaCache t_sa;                            // zero-initialised, no constructor
 
@@ -344,14 +347,16 @@ inline uint64_t sa_slot_bytes(int cls) { return 16ull * static_cast<uint64_t>(cl
 
 inline bool sa_ours(uint64_t p, int* cls) {
     if (p - kSaRegion >= kSaRegionSize) return false;
-    const uint8_t v = g_sa_page[(p - kSaRegion) / kSaPage];
+    const uint8_t* meta = __atomic_load_n(&g_sa_meta[(p - kSaRegion) / kSaPage], __ATOMIC_ACQUIRE);
+    if (!meta) return false;
+    const uint8_t v = meta[(p & (kSaPage - 1)) >> 4];
     if (!v) return false;
     *cls = v - 1;
     return true;
 }
 
-// A new page of size `cls` for this thread's bump range (lock held).
-bool sa_new_page_locked(int cls, SaCache& tc) {
+// A new page for this thread's bump range (lock held).
+bool sa_new_page_locked(SaCache& tc) {
     if (g_sa.pages_bytes + kSaPage > g_sa_cap) {
         __atomic_store_n(&g_sa_full, 1, __ATOMIC_RELAXED);
         fprintf(stderr, "fefw_hle: small allocations: the cap of %llu MiB is reached; small requests go to the SDK from now on\n",
@@ -368,12 +373,17 @@ bool sa_new_page_locked(int cls, SaCache& tc) {
         g_sa.chunk_next = c;
         g_sa.chunk_end = c + kSaChunk;
     }
+    uint8_t* meta = static_cast<uint8_t*>(calloc(kSaPage / 16, 1));
+    if (!meta) {
+        __atomic_store_n(&g_sa_full, 1, __ATOMIC_RELAXED);
+        return false;
+    }
     const uint64_t pg = g_sa.chunk_next;
     g_sa.chunk_next += kSaPage;
     g_sa.pages_bytes += kSaPage;
-    __atomic_store_n(&g_sa_page[(pg - kSaRegion) / kSaPage], static_cast<uint8_t>(cls + 1), __ATOMIC_RELEASE);
-    tc.bump[cls] = pg;
-    tc.bump_end[cls] = pg + kSaPage;
+    __atomic_store_n(&g_sa_meta[(pg - kSaRegion) / kSaPage], meta, __ATOMIC_RELEASE);
+    tc.bump = pg;
+    tc.bump_end = pg + kSaPage;
     return true;
 }
 
@@ -384,7 +394,7 @@ uint64_t sa_alloc(int cls) {
         tc.n[cls]--;
         return reinterpret_cast<uint64_t>(s);
     }
-    if (tc.bump[cls] + sa_slot_bytes(cls) > tc.bump_end[cls]) {   // 48-byte slots leave 16 bytes unused at the end of a page
+    if (tc.bump + sa_slot_bytes(cls) > tc.bump_end) {   // the page's last bytes, too few for this size, stay unused
         if (__atomic_load_n(&g_sa_full, __ATOMIC_RELAXED) && !__atomic_load_n(&g_sa.head[cls], __ATOMIC_RELAXED))
             return 0;                                             // full and nothing freed to take: the original, without the lock
         sa_lock();
@@ -402,12 +412,13 @@ uint64_t sa_alloc(int cls) {
             tc.n[cls] = n - 1;
             return reinterpret_cast<uint64_t>(h);
         }
-        const bool ok = !__atomic_load_n(&g_sa_full, __ATOMIC_RELAXED) && sa_new_page_locked(cls, tc);
+        const bool ok = !__atomic_load_n(&g_sa_full, __ATOMIC_RELAXED) && sa_new_page_locked(tc);
         sa_unlock();
         if (!ok) return 0;
     }
-    const uint64_t p = tc.bump[cls];
-    tc.bump[cls] += sa_slot_bytes(cls);
+    const uint64_t p = tc.bump;
+    tc.bump += sa_slot_bytes(cls);
+    g_sa_meta[(p - kSaRegion) / kSaPage][(p & (kSaPage - 1)) >> 4] = static_cast<uint8_t>(cls + 1);   // this thread's page: no other writer
     return p;
 }
 
