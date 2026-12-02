@@ -124,12 +124,12 @@ struct State {
     std::atomic<bool> cloth_match{true};        // [fefw] cloth_gravity = match (default)
     std::atomic<bool> cloth_logged{false};
     bool portrait_smooth = false;               // [fefw] portrait_smooth (#282)
-    std::atomic<uint64_t> portrait_steps{0};
     float tick_acc = 0.0f;                      // main thread (frame_step)
     // on a cache line of its own, apart from the read-mostly per-frame fields above, so the worker threads' counter adds do not
     // invalidate on / skip / s on every other core (metrist38, fefw-recomp #89)
     alignas(64) std::atomic<uint64_t> applied[kGroups] = {};
     std::atomic<uint64_t> quake_held{0};
+    std::atomic<uint64_t> portrait_steps{0};    // pose hook calls ([fefw] portrait_smooth)
     std::atomic<void (*)(::Ctx*)> quake_rest{nullptr};   // f_11eb084, looked up at the first quake (the modules register after play mode starts)
     std::atomic<int> quake_state{0};            // 0 not looked up, 1 found, -1 missing
 };
@@ -507,7 +507,11 @@ std::mutex g_spine_mu;
 std::unordered_map<uint64_t, float> g_spine_acc;   // manager -> clock frames since its last 30 Hz step; under g_spine_mu
 std::atomic<bool> g_spine_tried{false};
 void spine_mgr_wrap(::Ctx* c) {
-    if (st().portrait_smooth) {   // [fefw] portrait_smooth: called every frame; the pose hook below makes each call a full step
+    // [fefw] portrait_smooth: called every frame once the pose hook below has run (it makes each call a full step). Until then the
+    // 30 Hz hold stays: the hook is only a table entry and a game built without the site never calls it, so passing every call
+    // through there would bring back the #205 lids. Under the hold the wrapper still runs on each 30 Hz step, so a build with the
+    // site fires the hook on the first one.
+    if (st().portrait_smooth && st().portrait_steps.load(std::memory_order_relaxed) > 0) {
         g_spine_orig(c);
         return;
     }
@@ -586,10 +590,9 @@ void frame_install(uint64_t base) {
     s.portrait_smooth = config_get_bool("fefw", "portrait_smooth", false);
     size_t n = 0;
     if (s.portrait_smooth) {
-        const bool ok = hook_add_inline(base + kSpinePose, &hook_spine_pose) != 0;
-        n += ok ? 1 : 0;
-        NXLOG_I(kTag, "[fefw] portrait_smooth = 1: talk portraits (Spine) posed every frame at the frame's time%s",
-                ok ? " (needs a game built with the site 0x1947e20 in main.sites)" : ": the hook could not be added, portraits stay at 30 Hz steps");
+        n += hook_add_inline(base + kSpinePose, &hook_spine_pose) ? 1 : 0;
+        NXLOG_I(kTag, "[fefw] portrait_smooth = 1: talk portraits (Spine) posed every frame once the site 0x1947e20 (main.sites) runs; "
+                      "the line 'portrait_smooth: 1 portrait poses' confirms it, without it they stay at 30 Hz steps");
     }
     for (const MovkSite& m : kMovk) n += hook_add_inline(base + m.off + 4, &hook_movk, const_cast<MovkSite*>(&m)) ? 1 : 0;
     struct { uint32_t off; InlineHookFn fn; } const items[] = {
