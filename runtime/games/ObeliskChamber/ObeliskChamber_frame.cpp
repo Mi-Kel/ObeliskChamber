@@ -544,15 +544,15 @@ void spine_mgr_wrap(::Ctx* c) {
 // the hook sets the accumulator to 0 and s8 to the frame's time (at most 4 of the skeleton's steps), so `acc >= s8` always holds and the
 // wrapper applies the animation state, updates the world transform and advances the state by the frame's time (+ the game's own 0.0001).
 // The in-between `AnimationState::update(0.0001)` with no apply, which caused #205's half-closed lids, is no longer made. Head and body
-// curves move smoothly at 60 and 120; blinks and mouth shapes are image swaps and look the same. A frame time of 0 (a paused clock) is a
-// step of 0: the pose is applied and the state moves the game's 0.0001, as the in-between call did, but with the apply.
+// curves move smoothly at 60 and 120; blinks and mouth shapes are image swaps and look the same. Calls with less than 1 ms of time (a
+// paused clock's 0, the manager's own 0.0001 for a new skeleton) are left to the game's own path, as at 30 fps; no frame is that short.
 constexpr uint32_t kSpinePose = 0x1947e20;
 void hook_spine_pose(::Ctx* c, uint64_t, void*) {
     State& s = st();
     const float nominal = c->v[8].f[0];
     const float dt = c->v[9].f[0];
     const uint64_t acc_at = c->x[19] + 0x35c;
-    if (!(nominal > 0.0f && nominal < 1.0f) || !(dt >= 0.0f && dt < 1.0f) || !mem::is_mapped(acc_at, 4)) return;
+    if (!(nominal > 0.0f && nominal < 1.0f) || !(dt >= 0.001f && dt < 1.0f) || !mem::is_mapped(acc_at, 4)) return;
     const float zero = 0.0f;
     std::memcpy(reinterpret_cast<void*>(acc_at), &zero, 4);
     c->v[8].f[0] = std::min(dt, 4.0f * nominal);
