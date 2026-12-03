@@ -35,6 +35,13 @@ void romfs_prescan(const std::vector<std::string>& folders);
 // Folders romfs_prescan read that build() has taken (tests).
 uint32_t romfs_prescan_taken();
 
+// [fs] romfs_cache (off by default): the tree of the game's own RomFS folder `base_host_dir` is kept in the file `cache_file` and read
+// from it at the next start instead of walking the folder again, when the folder's path, its modification time and its direct children
+// (names, sizes, times) still match. Mods' folders are always read fresh, so mod layering is unchanged. A failed read of any RomFS file
+// later deletes the cache so the next start reads the folder again. Port of fefw-recomp's [fs] romfs_cache (metrist38/fefw-recomp,
+// GPL-3.0, PRs #156 and #158). Call before romfs_prescan and build(); an empty cache_file turns it off.
+void romfs_cache_set(const std::string& base_host_dir, const std::string& cache_file);
+
 class RomfsImage {
 public:
     RomfsImage();

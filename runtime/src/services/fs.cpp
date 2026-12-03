@@ -12,6 +12,8 @@
 // Command ids, argument layouts: Switchbrew "Filesystem services", ScarletNX fs.swipc (GPL-3.0-or-later), Ryujinx IFileSystemProxy (MIT).
 // The commit/recovery design is smo-recomp runtime/fs/nnfs.c (GPL-3.0), see fs_volume.h.
 #define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
+#include <windows.h>
+
 #include <atomic>
 #include <chrono>
 #include <algorithm>
@@ -519,10 +521,29 @@ void log_exefs_patches(const RomfsMod& m, const std::map<std::string, std::pair<
         NXLOG_I("mods", "%s: exefs patches are for another version of the game (none for this main)", m.name.c_str());
 }
 
+// [fs] romfs_cache (off by default; port of fefw-recomp's, see fs_romfs.h): romfs_cache.bin beside the executable holds the tree of the
+// game's RomFS folder. Set once, before the start-up read and the first build.
+void setup_romfs_cache() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (!config_get_bool("fs", "romfs_cache", false)) return;
+        const std::string dir = romfs_dir();
+        if (nup::is_nup(dir)) return;   // a .nup package is not walked: nothing to keep
+        wchar_t exe[32768];
+        const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+        if (n == 0 || n >= 32768) return;
+        const std::u8string u = (stdfs::path(exe).parent_path() / L"romfs_cache.bin").u8string();
+        fs::romfs_cache_set(dir, std::string(reinterpret_cast<const char*>(u.data()), u.size()));
+        NXLOG_I("fs", "[fs] romfs_cache: the game's RomFS folder tree is kept in %s (mods are always read fresh)",
+                reinterpret_cast<const char*>(u.c_str()));
+    });
+}
+
 std::shared_ptr<fs::RomfsImage> rom_image() {
     std::lock_guard<std::mutex> lk(st().mu);
     if (st().rom) return st().rom;
     if (st().rom_failed) return nullptr;
+    setup_romfs_cache();
     auto img = std::make_shared<fs::RomfsImage>();
     std::string err;
     const std::string dir = romfs_dir();
@@ -959,6 +980,7 @@ void register_fs() {
 void start_romfs_prescan() {
     static const bool prescan = config_get_bool("fs", "prescan", true);
     if (!prescan) return;
+    setup_romfs_cache();
     std::vector<std::string> folders{romfs_dir()};
     for (const ModInfo& m : mods_list())   // the mods rom_image() lays over the game's files (installed_mods: romfs on in mod.ini)
         if (m.has_romfs && m.romfs_on) {
