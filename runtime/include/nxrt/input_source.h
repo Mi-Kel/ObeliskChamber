@@ -95,6 +95,9 @@ public:
 // handheld mode and player 1 as a connected idle FullKey pad (so a game that waits for a controller proceeds).
 void set_input_source(std::shared_ptr<InputSource> src);
 std::shared_ptr<InputSource> input_source();
+// The NpadButton bits of the connected pads in the hid service's last sample (every ~5 ms; 0 before the first or without a source).
+// For host code that wants to see a button the game sees: InputSource::poll itself is for the sampling thread only.
+uint64_t sampled_buttons();
 
 // A source driven by code: the tests and scripted runs. Thread safe.
 class ManualInputSource : public InputSource {

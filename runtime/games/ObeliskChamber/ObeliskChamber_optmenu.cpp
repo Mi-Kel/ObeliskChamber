@@ -44,6 +44,7 @@
 #include "nxrt/config.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/extras.h"
+#include "nxrt/input_source.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/nvn_backend.h"
@@ -904,6 +905,21 @@ void list_bcall(::Ctx* c) {
     }
     pass(c, g_ivt[2 + kISlotBCall]);
 }
+// Y on the list (OptList::y): the game's menus give Y nothing here, so the button is read from the pads the game reads (the hid service's
+// last sample: pads and the keyboard's pad keys; nothing while an overlay or the on-screen keyboard holds the input), on the current row's
+// update, once per press. A press must start after the list opened (g_list_y_held starts true).
+bool g_list_y_held = true;
+bool y_down() { return (hid::sampled_buttons() & hid::btn(hid::kBtnY)) != 0; }
+void list_y(::Ctx* c, uint64_t item, int i, bool prompt) {
+    uint64_t cur = 0;
+    if (!g_list_menu || !rd(g_list_menu + kMenuCurrent, &cur) || cur != item) return;
+    const bool down = y_down();
+    const bool press = down && !g_list_y_held;
+    g_list_y_held = down;
+    (void)c;
+    if (press && !prompt) g_list.y(i);
+}
+
 // The row's update (slot 18): while the owner says its values may have changed, they are drawn again a few times a second.
 uint32_t g_list_gen = 0, g_list_seen[kListMax] = {};
 std::chrono::steady_clock::time_point g_list_gen_at;
@@ -911,7 +927,8 @@ void list_update(::Ctx* c) {
     const uint64_t item = c->x[0];
     pass(c, g_update_orig);
     const int i = list_row(item);
-    if (i >= 0) under_prompt(c, item);
+    const bool prompt = i >= 0 && under_prompt(c, item);
+    if (i >= 0 && g_list.y) list_y(c, item, i, prompt);
     if (i < 0 || i >= kListMax || !g_list.dirty) return;
     static bool told = false;
     if (!told) {
@@ -1473,6 +1490,7 @@ bool optmenu_open_list(::Ctx* c, uint64_t item, const OptList& list) {
     if (!rd(item + 0x8, &menu) || !menu) return false;
     if (rd(menu + 0x98, &root) && root) menu = root;
     g_list = list;
+    g_list_y_held = true;
     g_pending = kScreenList;
     call(c, g_base + kCreate, {menu, 0, 0});
     const bool built = g_pending == kScreenNone;
