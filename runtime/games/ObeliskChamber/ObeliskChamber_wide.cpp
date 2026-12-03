@@ -725,6 +725,35 @@ void hook_portrait_diag(::Ctx* c, uint64_t, void*) {
         }
     }
 }
+
+// ---- talk portrait widened: [fefw] portrait_widen (test, off by default) --------------------------------------------------------------------
+// portrait_diag showed that the talk face's texture is drawn at the Face picture's size times the render scale (986x986 for the 580x580 pane
+// at 2160p x 0.85), so the texture only ever holds the 580 square. Test: make the Face pane wider before the game builds that texture, to see
+// whether the game then draws more of the Spine art into a wider texture. N layout pixels are added on the left (`portrait_widen_side =
+// right` adds them on the right instead, to see the effect on a 16:9 screen). The 580x580 mask is stretched with it in this test.
+constexpr uint64_t kPaneTranslate = 0x30;          // f32 x, y, z: the pane's own translation
+struct Widen {
+    float n = 0.0f;
+    bool right = false;
+};
+Widen& wdn() {
+    static Widen w;
+    return w;
+}
+void hook_portrait_widen(::Ctx* c, uint64_t, void*) {
+    const uint64_t pane = c->x[19];
+    if (!pane || !mem::is_mapped(pane, 0x100) || !pane_named(pane, "Face")) return;
+    if (rdv<float>(pane + kPaneSize) != 580.0f || rdv<float>(pane + kPaneSize + 4) != 580.0f) return;
+    const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
+    if (!parent || !mem::is_mapped(parent, 0xd0) || !pane_named(parent, "N_Face")) return;
+    const Widen& w = wdn();
+    wrv<float>(pane + kPaneSize, 580.0f + w.n);
+    if (!w.right) wrv<float>(pane + kPaneTranslate, rdv<float>(pane + kPaneTranslate) - w.n);
+    static std::atomic<int> logged{0};
+    if (logged.fetch_add(1) < 4)
+        NXLOG_I(kTag, "portrait_widen: talk Face pane 0x%llx 580x580 -> %.0fx580, %.0f added on the %s", static_cast<unsigned long long>(pane),
+                580.0f + w.n, w.n, w.right ? "right" : "left");
+}
 }  // namespace
 
 std::string wide_mode() {
@@ -800,6 +829,16 @@ void wide_install(uint64_t base, int out_w, int out_h) {
 }
 
 void portrait_diag_install(uint64_t base) {
+    // [fefw] portrait_widen (test): layout pixels added to the talk Face pane; 0 = off
+    const int widen = config_get_int("fefw", "portrait_widen", 0);
+    if (widen > 0 && widen <= 4000) {
+        wdn().n = static_cast<float>(widen);
+        std::string side = config_get_str("fefw", "portrait_widen_side", "left");
+        wdn().right = side == "right";
+        hook_add_inline(base + kPictureCalc, &hook_portrait_widen);
+        NXLOG_I(kTag, "[fefw] portrait_widen = %d: the talk Face pane is made %d layout pixels wider on the %s (test)", widen, widen,
+                wdn().right ? "right" : "left");
+    }
     if (!config_get_bool("fefw", "portrait_diag", false)) return;
     ws().base = base;   // for the vtable offsets in the log (wide_install sets the same value)
     hook_add_inline(base + kPictureCalc, &hook_portrait_diag);
