@@ -970,11 +970,10 @@ void hook_capture_diag(::Ctx* c, uint64_t, void*) {
 //            share one 0..1 texcoord quad, so the other maps (1: the face mask, 2: a pattern tiled 3x) get their texture SRT changed to
 //            keep their size and place on the old 580 square: scale.x * s and translate.x + scale.x * (1 - s) / 2 with s = (580 + N) / 580
 //            (the material setup 0x5892e0 makes u' = 0.5 + scale.x * (u - 0.5) + translate.x). The mask is clamped, so the new strip takes
-//            its left column. The pane's translation and the SRTs are kept as the game's values plus ours: when the game writes its own
-//            (an animation) they are taken again, never compounded.
+//            its left column. The SRTs are kept as the game's values plus ours: when the game writes its own (an animation) they are
+//            taken again, never compounded. The left edge is moved in the model-view the picture draws with, every frame.
 // N is capped at the margin [fefw] ultrawide leaves on the left (960 * (k - 1) layout pixels); at 16:9 or with ultrawide off nothing is
 // hooked.
-constexpr uint64_t kPaneTranslate = 0x30;          // f32 x, y, z: the pane's own translation
 constexpr uint64_t kRegionGetRtti = 0x1b450;       // the region attachment's getRTTI (vtable 0x1f8e3b8 + 0x10)
 constexpr uint64_t kSetupRttiRet = 0x1945218;      // its return address in the setup 0x19434a0 (x0 = the attachment, x19 = the wrapper, x24 = the slot)
 constexpr uint64_t kFrameRttiRet = 0x194ad40;      // ... and in the per-frame corner read 0x194acc0 (x19 = the wrapper + 0x550)
@@ -1010,7 +1009,6 @@ struct Full {
     };
     struct Pane {
         uint64_t pane;
-        Value tx;              // the pane's translation x
         Value sx[3], ux[3];    // maps 1, 2: SRT scale.x, translate.x
     };
     std::vector<Pane> panes;
@@ -1138,22 +1136,18 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     if (it == F.panes.end()) {
         if (!want) return;
         if (F.panes.size() >= 16) F.panes.erase(F.panes.begin());
-        F.panes.push_back(Full::Pane{pane, {}, {}, {}});
+        F.panes.push_back(Full::Pane{pane, {}, {}});
         it = F.panes.end() - 1;
     }
     Full::Pane& P = *it;
     // the left edge moves N to the left whatever the pane's horizontal base (bits 0-1: 0 centre, 1 left, 2 right)
     const int hpos = rdv<uint8_t>(pane + kPaneBase) & 3;
     const float shift = want ? -F.n * (hpos == 1 ? 1.0f : hpos == 0 ? 0.5f : 0.0f) : 0.0f;
-    const float cur_tx = rdv<float>(pane + kPaneTranslate);
-    const float new_tx = P.tx.next(cur_tx, [&](float g) { return g + shift; });
     wrv<float>(pane + kPaneSize, want ? wide_w : 580.0f);
-    if (new_tx != cur_tx) {
-        wrv<float>(pane + kPaneTranslate, new_tx);
-        // this frame's model-view was made from the old translation (the hook runs after LoadMtx): move it too
-        const uint64_t mv = c->x[20] + kDrawModelView;
-        if (mem::is_mapped(mv, 48)) wrv<float>(mv + 0xc, rdv<float>(mv + 0xc) + (new_tx - cur_tx) * rdv<float>(mv));
-    }
+    // the shift goes into this frame's model-view (the hook runs after LoadMtx put the pane's global matrix there), every frame, as the
+    // backdrop hook does: a translation written into the pane is not picked up (its global matrix is only rebuilt when the game marks it)
+    const uint64_t mv = c->x[20] + kDrawModelView;
+    if (shift != 0.0f && mem::is_mapped(mv, 48)) wrv<float>(mv + 0xc, rdv<float>(mv + 0xc) + shift * rdv<float>(mv));
     // maps 1, 2 keep their size and place on the 580 square
     for (unsigned i = 1; i < nsrt && i < 3; ++i) {
         const uint64_t srt = blk + 16 * nmap + 20 * i;
