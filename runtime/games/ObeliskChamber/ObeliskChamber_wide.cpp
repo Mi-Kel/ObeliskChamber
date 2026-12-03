@@ -44,6 +44,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cstdlib>
 #include <cmath>
 #include <mutex>
 #include <cstdint>
@@ -951,7 +952,7 @@ void hook_capture_diag(::Ctx* c, uint64_t, void*) {
             static_cast<double>(rdv<float>(w + 0x348)), static_cast<double>(rdv<float>(w + 0x34c)), region ? "region" : vertex ? "mesh" : "unknown");
 }
 
-// ---- talk portrait shown wider: [fefw] portrait_full = N (off by default) -----------------------------------------------------------------
+// ---- talk portrait shown wider: [fefw] portrait_full (on with ultrawide by default) -----------------------------------------------------------------
 // The talk portrait is a Spine skeleton drawn into a texture that the talk layout's Face picture (580x580 layout pixels, left edge on the
 // 16:9 edge) shows; on a wide output the art left of that square is cut although the screen has room. N layout pixels are added on the left:
 //   capture  the wrapper's setup (0x19434a0) sizes the texture from the bounds of one region attachment (its slot is found by the name at
@@ -1237,22 +1238,34 @@ void wide_install(uint64_t base, int out_w, int out_h) {
 }
 
 void portrait_install(uint64_t base) {
-    // [fefw] portrait_full = N: layout pixels of talk portrait shown left of the 16:9 edge; 0 = off
-    const int want = config_get_int("fefw", "portrait_full", 0);
+    // [fefw] portrait_full: auto (default) = the whole margin left of the 16:9 picture whenever [fefw] ultrawide is active on a wide
+    // output; off = never; N = at most N layout pixels
+    std::string mode = config_get_str("fefw", "portrait_full", "auto");
+    for (char& ch : mode) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    int want = 0;
+    if (mode == "auto" || mode == "on" || mode == "true" || mode == "yes" || mode == "1") {
+        want = 1 << 20;   // capped at the margin below
+    } else if (mode != "off" && mode != "false" && mode != "no" && mode != "0") {
+        want = std::atoi(mode.c_str());
+        if (want <= 0) {
+            NXLOG_W(kTag, "[fefw] portrait_full = %s is not known: auto", mode.c_str());
+            want = 1 << 20;
+        }
+    }
     if (want > 0) {
         const Wide& w = ws();
         const int cap = w.active ? static_cast<int>(std::floor(960.0 * (static_cast<double>(w.k) - 1.0))) : 0;
         const int n = std::min(want, cap);
         if (n <= 0) {
-            NXLOG_I(kTag, "[fefw] portrait_full = %d: no margin left of the 16:9 picture (%s): off", want,
+            NXLOG_I(kTag, "[fefw] portrait_full = %s: no margin left of the 16:9 picture (%s): off", mode.c_str(),
                     w.active ? "too narrow" : "the output is 16:9 or [fefw] ultrawide is off");
         } else {
             // the function table is filled when main is loaded, after this runs: the getRTTI wrap is made by the picture hook's first call
             ws().base = base;
             fl().n = static_cast<float>(n);
             fl().hook = hook_add_inline(base + kPictureCalc, &hook_portrait_full);
-            NXLOG_I(kTag, "[fefw] portrait_full = %d: talk portraits show %d layout pixels more on the left (capped at the %d of the ultrawide margin)",
-                    want, n, cap);
+            NXLOG_I(kTag, "[fefw] portrait_full = %s: talk portraits show %d layout pixels more on the left (capped at the %d of the ultrawide margin)",
+                    mode.c_str(), n, cap);
         }
     }
     if (!config_get_bool("fefw", "portrait_diag", false)) return;
