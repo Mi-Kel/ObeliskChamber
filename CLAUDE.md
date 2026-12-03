@@ -112,7 +112,7 @@ Ranked by how much the evidence points at them. Each comes with what to measure 
 - **A/B tool:** `tools/perf/ab_run.ps1` (`-A`/`-B` environment strings, `-Runs`, `-Warmup`, a route `.tt`), then `tools/perf/perf_report.py` for per-scene mean fps, 1% low, worst frame, hitches and render-thread replay. Routes and scene meanings are in `docs/PERF_ROUTES.md`.
 - **GPU-bound A/B:** uncap with `NXRT_FEFW_FPS120=1;NXRT_FEFW_FPS240=1`. Use `NXRT_PROF_GPU_STATS=300` for GPU busy time, pass ends and barriers.
 - **Log lines that matter:** the 10 s hitch summary and per-hitch lines, `load: load N` lines (time and page faults per load). Off by default, turn on when needed: `nvn.census` (memory, `[diag] load_census = 1`; it runs 1,200 presents after each load ends (about 10–20 s at 120–60 fps) and causes a stutter there, so leave it off in timing runs), `nvn.rstats` (render thread, `[nvn] replay_stats = N`) and the main-thread wait split (`[kernel] occupancy = N`).
-- **Settings:** every switch is documented in `runtime/docs/CONFIG.md`, and the build keeps a list of known keys from it. A new key needs a row there.
+- **Settings:** every key has a row in `runtime/docs/CONFIG.md` (player and tuning keys, by topic, with a Kind column) or `runtime/docs/CONFIG_DEV.md` (logging, profiling, measurement, test). The build warns about a key the code reads with no row. A new key needs a row in the right topic; a key players may change also goes in `docs/SETTINGS_GUIDE.md`.
 - **Noise:** the laptop's run-to-run spread is about ±2% on mean fps and more on 1% lows. Use 4–5 runs a side, and treat overlapping ranges as no result.
 
 ## 7. Where things are
