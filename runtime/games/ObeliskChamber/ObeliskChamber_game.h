@@ -97,6 +97,7 @@ void crowd_remove();
 std::string wide_mode();                             // [fefw] ultrawide: "auto" or "off"
 bool wide_aspect(int w, int h);                      // wider than 16:9 (by more than 1 %)
 void wide_install(uint64_t base, int out_w, int out_h);
+void portrait_diag_install(uint64_t base);           // [fefw] portrait_diag (debug): logs the talk portrait's Face pane
 void wide_remove();
 struct WideInfo {
     bool active = false;

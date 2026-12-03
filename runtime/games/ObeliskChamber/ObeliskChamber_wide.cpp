@@ -47,6 +47,7 @@
 #include <cmath>
 #include <mutex>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -615,6 +616,74 @@ int hook_movie_draw(::Ctx* c, uint64_t, void*) {
     return 1;
 }
 
+
+// ---- talk portrait diagnostic: [fefw] portrait_diag (debug, off by default) ---------------------------------------------------------------
+// The talk layout's portrait is a Picture pane named "Face" (580x580, bottom left, its left edge on the 16:9 edge) whose texture the game
+// swaps at run time for the posed Spine face. To show more of the face on a wide output we need the size of that texture and how the
+// picture maps it: this logs, for the first few Face panes Picture::Calculate (kPictureCalc) sees, the pane's size, base position, global
+// matrix, parent chain and its raw words past the Pane base, following pointers two levels deep (material -> texture maps -> texture
+// info). Logs only; changes nothing. Independent of [fefw] ultrawide (works at 16:9 too).
+void diag_dump(const char* what, uint64_t a, int words) {
+    if (!a || !mem::is_mapped(a, static_cast<uint64_t>(words) * 8)) return;
+    std::string line;
+    char buf[40];
+    for (int i = 0; i < words; ++i) {
+        std::snprintf(buf, sizeof buf, "%s%016llx", i % 4 ? " " : "", static_cast<unsigned long long>(rdv<uint64_t>(a + 8 * i)));
+        line += buf;
+        if (i % 4 == 3 || i == words - 1) {
+            NXLOG_I(kTag, "portrait_diag: %s 0x%llx +0x%02x: %s", what, static_cast<unsigned long long>(a), (i / 4) * 32, line.c_str());
+            line.clear();
+        }
+    }
+}
+bool diag_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapped(v, 0x80); }
+
+void hook_portrait_diag(::Ctx* c, uint64_t, void*) {
+    const uint64_t pane = c->x[19];
+    if (!pane || !mem::is_mapped(pane, 0x200)) return;
+    const char* n = reinterpret_cast<const char*>(pane + kPaneName);
+    if (std::strncmp(n, "Face", 4) != 0) return;
+    static std::mutex mu;
+    static std::vector<uint64_t> seen;
+    static int reports = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (reports >= 6 || std::find(seen.begin(), seen.end(), pane) != seen.end()) return;
+        seen.push_back(pane);
+        ++reports;
+    }
+    char name[25] = {};
+    std::memcpy(name, n, 24);
+    std::string chain;
+    for (uint64_t p = rdv<uint64_t>(pane + kPaneParent), i = 0; p && i < 8 && mem::is_mapped(p, 0xd0); p = rdv<uint64_t>(p + kPaneParent), ++i) {
+        char pn[25] = {};
+        std::memcpy(pn, reinterpret_cast<const char*>(p + kPaneName), 24);
+        chain = std::string(pn) + (chain.empty() ? "" : "/") + chain;
+    }
+    const uint64_t m = pane + kPaneGlbMtx;
+    NXLOG_I(kTag, "portrait_diag: pane '%s' at %s/ (0x%llx, vtable 0x%llx): size %.1fx%.1f, base %u, matrix [%.3f %.3f %.3f %.1f | %.3f %.3f %.3f %.1f]",
+            name, chain.c_str(), static_cast<unsigned long long>(pane), static_cast<unsigned long long>(rdv<uint64_t>(pane) - ws().base),
+            rdv<float>(pane + kPaneSize), rdv<float>(pane + kPaneSize + 4), rdv<uint8_t>(pane + kPaneBase), rdv<float>(m), rdv<float>(m + 4),
+            rdv<float>(m + 8), rdv<float>(m + 0xc), rdv<float>(m + 0x10), rdv<float>(m + 0x14), rdv<float>(m + 0x18), rdv<float>(m + 0x1c));
+    diag_dump("pane", pane + 0xc8, 24);
+    int n1 = 0;
+    for (int i = 0; i < 24 && n1 < 6; ++i) {
+        const uint64_t p1 = rdv<uint64_t>(pane + 0xc8 + 8 * i);
+        if (!diag_ptr(p1) || (p1 >= pane && p1 < pane + 0x200)) continue;
+        ++n1;
+        char what[32];
+        std::snprintf(what, sizeof what, "pane+0x%x ->", 0xc8 + 8 * i);
+        diag_dump(what, p1, 16);
+        int n2 = 0;
+        for (int j = 0; j < 16 && n2 < 6; ++j) {
+            const uint64_t p2 = rdv<uint64_t>(p1 + 8 * j);
+            if (!diag_ptr(p2) || p2 == pane) continue;
+            ++n2;
+            std::snprintf(what, sizeof what, "  +0x%x+0x%x ->", 0xc8 + 8 * i, 8 * j);
+            diag_dump(what, p2, 8);
+        }
+    }
+}
 }  // namespace
 
 std::string wide_mode() {
@@ -687,6 +756,13 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     NXLOG_I(kTag, "ultrawide: output %dx%d (%.3f:1, %.4fx 16:9): wider camera, UI / movies / 2D effects in the centred %dx%d, %zu hooks "
                   "(sites after Kompas9's ultrawide patch)",
             out_w, out_h, static_cast<double>(out_w) / out_h, w.k, static_cast<int>(std::lround(out_h * 16.0 / 9.0)), out_h, w.hooks.size());
+}
+
+void portrait_diag_install(uint64_t base) {
+    if (!config_get_bool("fefw", "portrait_diag", false)) return;
+    ws().base = base;   // for the vtable offsets in the log (wide_install sets the same value)
+    hook_add_inline(base + kPictureCalc, &hook_portrait_diag);
+    NXLOG_I(kTag, "[fefw] portrait_diag = 1: logging the talk portrait's Face pane (first 6) at Picture::Calculate");
 }
 
 void wide_remove() {
