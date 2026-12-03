@@ -24,7 +24,7 @@
 //
 // Picking a slot for Save copies nothing: the change waits for the game's first write to a file of the save other than Global (the save
 // it then makes), so a prompt that is cancelled changes nothing. Saving to another slot copies the folder in use over it (the old
-// contents are kept as "<slot>.bak"). New Game moves to an empty folder at once, with only the Global file of the one in use.
+// contents are kept as "<slot>.bak"). New Game moves to an empty folder at once: each slot is a playthrough of its own (#292).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -478,8 +478,12 @@ void delete_acall(::Ctx* c) {
     on_saved_slot();
     pass(c, g_base + kDeleteA);
 }
-// New Game: the next free folder, with the Global file of the slot in use, is in use from here on. Backing out leaves an empty folder
-// that the next New Game takes again; Continue goes back to the slot before it.
+// New Game: the next free folder is in use from here on. Backing out leaves an empty folder that the next New Game takes again; Continue
+// goes back to the slot before it. The folder starts empty, as the console's save does after Delete Save: each slot is a playthrough of its
+// own. Up to 0.3.4 it got a copy of the Global file of the slot in use, which says which routes are done and that Part 2 is open, but none of
+// the Route_* files: Part 2 then started with no route data and went back to the Strife Obelisk, and Part 1 showed no characters (#292).
+// [fefw] new_game_global = true keeps that copy. A Global left in the folder by an earlier New Game (no Auto beside it) is renamed
+// Global.old, so the new game does not pick it up.
 void newgame_acall(::Ctx* c) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -491,7 +495,14 @@ void newgame_acall(::Ctx* c) {
             stdfs::create_directories(dst, ec);
             if (ec) NXLOG_W(kTag, "cannot make slot %s (%s): the new game uses slot %s", target.c_str(), ec.message().c_str(), g_active.c_str());
             else {
-                if (stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec)) stdfs::copy_file(src / "Global", dst / "Global", ec);
+                static const bool copy_global = config_get_bool("fefw", "new_game_global", false);
+                if (copy_global) {
+                    if (stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec)) stdfs::copy_file(src / "Global", dst / "Global", ec);
+                } else if (stdfs::exists(dst / "Global", ec) && !has_save(target)) {
+                    stdfs::rename(dst / "Global", dst / "Global.old", ec);
+                    if (ec) NXLOG_W(kTag, "New Game: slot %s keeps an earlier Global (%s)", target.c_str(), ec.message().c_str());
+                    else NXLOG_I(kTag, "New Game: slot %s held an earlier Global, renamed Global.old", target.c_str());
+                }
                 if (has_save(g_active)) g_before_new = g_active;
                 set_active(target);
                 NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
