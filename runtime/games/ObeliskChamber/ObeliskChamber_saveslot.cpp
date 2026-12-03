@@ -74,6 +74,7 @@ bool g_had_save = false;         // the slot in use was seen with a save: when i
 Pending g_pending = kPendNone;   // what the game's next write to the save does first
 std::string g_target;
 Clock::time_point g_deadline;
+std::string g_presave_slot;      // the slot whose Global was set aside as Global.presave while a picked Save slot waited (apply_pending)
 Clock::time_point g_written_at{};       // the game's last write to the save
 std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
 std::vector<std::string> g_cache;      // the slots, for the labels
@@ -261,6 +262,30 @@ std::string loadable() {
 }
 
 // What a slot picked for Save waits for: the game is about to write its save.
+// A save to a picked slot only moves to it at the game's first write of a file other than Global, so a Global the game writes before that
+// went to the slot being left, beside its older Auto / Chapter_* / Route_* files (the #292 mismatch in the slot left behind). The slot's
+// Global is set aside before such a write (path_hook) and put back here once the folder has been copied to the new slot.
+void presave_drop() {
+    if (g_presave_slot.empty()) return;
+    std::error_code ec;
+    stdfs::remove(dir_of(g_presave_slot) / "Global.presave", ec);
+    g_presave_slot.clear();
+}
+void presave_restore(const std::string& left, const std::string& target) {
+    if (g_presave_slot != left) {
+        presave_drop();
+        return;
+    }
+    std::error_code ec;
+    const stdfs::path src = dir_of(left);
+    stdfs::rename(src / "Global.presave", src / "Global", ec);
+    if (ec) NXLOG_W(kTag, "Save: slot %s keeps the Global written before the move to slot %s (%s)", left.c_str(), target.c_str(), ec.message().c_str());
+    else NXLOG_I(kTag, "Save: slot %s keeps its own Global (the one written just before the move went to slot %s)", left.c_str(), target.c_str());
+    ec.clear();
+    stdfs::remove(dir_of(target) / "Global.presave", ec);
+    g_presave_slot.clear();
+}
+
 void apply_pending() {
     const std::string target = g_target;
     g_pending = kPendNone;
@@ -289,7 +314,9 @@ void apply_pending() {
         return;
     }
     NXLOG_I(kTag, "saving to slot %s (a copy of slot %s): %s", target.c_str(), g_active.c_str(), dst.string().c_str());
+    const std::string left = g_active;
     set_active(target);
+    presave_restore(left, target);
 }
 
 // services::SavePathHook: "/000/..." is the slot in use. Any guest thread.
@@ -314,7 +341,19 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
+        presave_drop();              // not moved (no slot picked, or too late): the Global written stays with this slot
         g_before_new.clear();        // the slot in use is the one to stay with
+    } else if (write && *path == "/000/Global" && g_pending == kPendSave && g_presave_slot.empty() && Clock::now() <= g_deadline &&
+               g_target != g_active) {
+        std::error_code ec;
+        const stdfs::path dir = dir_of(g_active);
+        if (stdfs::is_regular_file(dir / "Global", ec)) {
+            stdfs::copy_file(dir / "Global", dir / "Global.presave", stdfs::copy_options::overwrite_existing, ec);
+            if (!ec) {
+                g_presave_slot = g_active;
+                NXLOG_I(kTag, "Save: the game writes Global before the save moves to slot %s; slot %s's own Global is set aside", g_target.c_str(), g_active.c_str());
+            }
+        }
     }
     if (write) {
         g_cache_ok = false;
@@ -706,6 +745,7 @@ uint32_t row_pick(::Ctx* c, int i) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_load_slot.clear();
+        presave_drop();      // one set aside for an earlier prompt that was cancelled
         g_target = slot;
         g_pending = kPendSave;
         g_deadline = Clock::now() + kPrompt;      // the game's prompt may stay up for a while
