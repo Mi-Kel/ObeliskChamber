@@ -9,7 +9,9 @@
 //!   own reorder does that when the player asks for the new mod to win;
 //! - no .rar (an outside tool would run on the archive) and no remote catalogue here;
 //! - like theirs, everything a mod holds next to romfs/ and exefs/ is copied with it (a mod's own data folders, its manifest, README,
-//!   LICENSE and source): only hidden entries, `__MACOSX` and links are left out;
+//!   LICENSE and source), within a budget (EXTRA_MAX_*): hidden entries (a leading `.` or the Windows hidden attribute), `__MACOSX` and
+//!   links are left out at every depth, and the names the launcher itself uses inside a mod folder are reserved (see META_FILES);
+//! - an archive with paths that differ only in case is refused;
 //! - nothing happens while the game or Set up runs (main.rs).
 //! Like Eden's installer, a pack holding several mods installs each as its own folder.
 
@@ -27,6 +29,16 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024; // 8 GiB unpacked
 const MAX_NAME: usize = 100;
 const STAGE_PREFIX: &str = ".oc-install-";
 const MAX_DEPTH: usize = 5;
+/// What a mod may hold besides romfs/ and exefs/ (a local folder is not bound by the unpack limits above, and it is copied).
+const EXTRA_MAX_FILES: u64 = 20_000;
+const EXTRA_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+/// The files the launcher writes into or reads from a mod folder (mods.rs, mod_browse.rs, the game's Mods menu): they must be regular
+/// files, and are installed under these lower-case names (so the launcher finds them on any file system).
+const META_FILES: &[&str] = &["mod.json", "mod.ini", "source.json", "thumb.png", "thumb.jpg", "thumb.jpeg", "thumb.webp"];
+/// Also installed in lower case, as before (not read by the launcher).
+const README_FILES: &[&str] = &["readme.txt", "readme.md"];
+/// The launcher's temporary files in a mod folder (mods.rs write_state): never copied.
+const TEMP_FILES: &[&str] = &["mod.ini.tmp"];
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -167,7 +179,34 @@ fn safe_rel(name: &str) -> Option<PathBuf> {
 fn is_device_name(s: &str) -> bool {
     let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit())
+        || (stem.chars().count() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.chars().nth(3).is_some_and(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')))
+}
+
+/// Refuses an archive holding paths that differ only in case: Windows would let one overwrite the other, Linux would keep both.
+#[derive(Default)]
+struct CaseGuard(HashMap<String, String>);
+
+impl CaseGuard {
+    fn check(&mut self, rel: &Path) -> Result<(), String> {
+        let (mut key, mut spelt) = (String::new(), String::new());
+        for c in rel.components() {
+            let s = c.as_os_str().to_string_lossy();
+            key.push('/');
+            key.push_str(&s.to_lowercase());
+            spelt.push('/');
+            spelt.push_str(&s);
+            match self.0.get(&key) {
+                Some(prev) if *prev != spelt => return Err(format!("The archive holds paths that differ only in case ({}): not installed.", rel.display())),
+                Some(_) => {}
+                None => {
+                    self.0.insert(key.clone(), spelt.clone());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Copies at most `left` bytes from `r` into a new file; the error names the cap when the entry is larger.
@@ -205,6 +244,13 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<(), String> {
     // for the progress bar only: the sizes the entries claim (the copy itself is capped whatever they say)
     let claimed: u64 = (0..zip.len()).filter_map(|i| zip.by_index_raw(i).ok().map(|e| e.size())).fold(0u64, |a, b| a.saturating_add(b));
     set_progress("unpack", 0, claimed.min(MAX_BYTES));
+    let mut guard = CaseGuard::default();
+    for i in 0..zip.len() {
+        let e = zip.by_index_raw(i).map_err(|e| format!("Could not read the archive: {e}"))?;
+        if let (false, Some(rel)) = (e.is_symlink(), safe_rel(e.name())) {
+            guard.check(&rel)?;
+        }
+    }
     let mut total = 0u64;
     for i in 0..zip.len() {
         let mut e = zip.by_index(i).map_err(|e| format!("Could not read the archive: {e}"))?;
@@ -226,6 +272,7 @@ fn unpack_7z(archive: &Path, dest: &Path) -> Result<(), String> {
     let mut files = 0usize;
     let mut total = 0u64;
     let mut why: Option<String> = None;
+    let mut guard = CaseGuard::default();
     set_progress("unpack", 0, 0);
     let res = sevenz_rust2::decompress_file_with_extract_fn(archive, dest, |entry, reader, _| {
         let fail = |w: &mut Option<String>, m: String| {
@@ -236,6 +283,9 @@ fn unpack_7z(archive: &Path, dest: &Path) -> Result<(), String> {
             return Ok(true);
         }
         let Some(rel) = safe_rel(entry.name()) else { return fail(&mut why, format!("The archive holds an unsafe path ({}): not installed.", entry.name())) };
+        if let Err(m) = guard.check(&rel) {
+            return fail(&mut why, m);
+        }
         let out = dest.join(rel);
         if entry.is_directory() {
             fs::create_dir_all(&out).map_err(|e| sevenz_rust2::Error::Io(e, "".into()))?;
@@ -508,16 +558,37 @@ fn cancel_locked(session: &str) {
     }
 }
 
-fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+/// Hidden entries are not part of a mod's own content: a leading `.` (`.git`, `._x`, our own staging folders), `__MACOSX`, and (on
+/// Windows) the hidden attribute (`desktop.ini`, `Thumbs.db`).
+fn is_hidden(e: &fs::DirEntry) -> bool {
+    let n = e.file_name();
+    let n = n.to_string_lossy();
+    if n.starts_with('.') || n == "__MACOSX" {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if e.metadata().is_ok_and(|m| m.file_attributes() & 0x2 != 0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Copies a folder. `extra` (the mod's other folders, not romfs/ or exefs/) leaves out hidden entries at every depth; links are always
+/// left out. A folder that cannot be read is an error, not a gap.
+fn copy_tree(src: &Path, dst: &Path, extra: bool) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("Could not create a folder: {e}"))?;
-    for e in fs::read_dir(src).map_err(|e| format!("Could not read {}: {e}", src.display()))?.flatten() {
+    for e in fs::read_dir(src).map_err(|e| format!("Could not read {}: {e}", src.display()))? {
+        let e = e.map_err(|e| format!("Could not read {}: {e}", src.display()))?;
         let ft = e.file_type().map_err(|e| e.to_string())?;
-        if ft.is_symlink() {
+        if ft.is_symlink() || (extra && is_hidden(&e)) {
             continue;
         }
         let to = dst.join(e.file_name());
         if ft.is_dir() {
-            copy_tree(&e.path(), &to)?;
+            copy_tree(&e.path(), &to, extra)?;
         } else {
             let n = fs::copy(e.path(), &to).map_err(|e| format!("Could not copy a file: {e}"))?;
             add_progress(n);
@@ -526,45 +597,116 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// What of a mod's folder is copied besides romfs/ and exefs/: every other top-level file and folder (a code mod's own data folder,
-/// mod.json, mod.ini, thumbnails, README, LICENSE, ...), except hidden entries (`.git`, our own staging folders), `__MACOSX` and links.
-/// The game and the launcher only read romfs/ and exefs/ and the manifest files, so the rest costs disk space only; but a mod that
-/// reads its own folder at run time (a DLL loading `<mod>/data/...`) works only if the folder is still there.
-fn extra_entries(src: &Path) -> Vec<(std::ffi::OsString, PathBuf, bool)> {
-    let Ok(rd) = fs::read_dir(src) else { return Vec::new() };
-    let mut out: Vec<_> = rd
-        .flatten()
-        .filter_map(|e| {
-            let ft = e.file_type().ok()?;
-            let n = e.file_name();
-            let ns = n.to_string_lossy();
-            let is_part = ns.eq_ignore_ascii_case("romfs") || ns.eq_ignore_ascii_case("exefs");
-            (!ft.is_symlink() && !is_part && !ns.starts_with('.') && ns != "__MACOSX").then(|| (n, e.path(), ft.is_dir()))
-        })
-        .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+/// Files and bytes copy_tree would copy (an error when a folder cannot be read).
+fn tree_size(dir: &Path, extra: bool) -> Result<(u64, u64), String> {
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).map_err(|e| format!("Could not read {}: {e}", d.display()))? {
+            let e = e.map_err(|e| format!("Could not read {}: {e}", d.display()))?;
+            let ft = e.file_type().map_err(|e| e.to_string())?;
+            if ft.is_symlink() || (extra && is_hidden(&e)) {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else {
+                files += 1;
+                bytes += e.metadata().map_err(|e| e.to_string())?.len();
+            }
+        }
+    }
+    Ok((files, bytes))
 }
 
+/// What of a mod's folder is copied besides romfs/ and exefs/: every other top-level file and folder (a code mod's own data folder,
+/// mod.json, mod.ini, thumbnails, README, LICENSE, ...), as (name to install it under, where it is, is it a folder). Left out: hidden
+/// entries (see is_hidden), links and the launcher's temporary files. The game and the launcher only read romfs/, exefs/ and the manifest
+/// files, so the rest costs disk space only; but a mod that reads its own folder at run time (a DLL loading `<mod>/data/...`) works only if
+/// the folder is still there. The launcher's own file names (META_FILES) must be regular files, and two names differing only in case
+/// (also romfs/ and exefs/ in two spellings) are refused: the result must not depend on the file system.
+fn extra_entries(src: &Path) -> Result<Vec<(std::ffi::OsString, PathBuf, bool)>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for e in fs::read_dir(src).map_err(|e| format!("Could not read {}: {e}", src.display()))? {
+        let e = e.map_err(|e| format!("Could not read {}: {e}", src.display()))?;
+        let ft = e.file_type().map_err(|e| e.to_string())?;
+        let n = e.file_name().to_string_lossy().into_owned();
+        let lower = n.to_lowercase();
+        if ft.is_symlink() || is_hidden(&e) || TEMP_FILES.contains(&lower.as_str()) {
+            continue;
+        }
+        let is_part = lower == "romfs" || lower == "exefs";
+        let is_meta = META_FILES.contains(&lower.as_str());
+        if !seen.insert(lower.clone()) {
+            return Err(format!("The mod holds two entries named {n} that differ only in case: not installed."));
+        }
+        if is_part {
+            continue;
+        }
+        if is_meta && !ft.is_file() {
+            return Err(format!("The mod's {n} is not a file: not installed."));
+        }
+        let dest = if is_meta || README_FILES.contains(&lower.as_str()) { lower.into() } else { e.file_name() };
+        out.push((dest, e.path(), ft.is_dir()));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// Files and bytes of the entries from extra_entries; an error when they are more than the budget.
+fn extra_size(entries: &[(std::ffi::OsString, PathBuf, bool)], max_files: u64, max_bytes: u64) -> Result<(u64, u64), String> {
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for (_, p, is_dir) in entries {
+        let (f, b) = if *is_dir { tree_size(p, true)? } else { (1, fs::metadata(p).map_err(|e| e.to_string())?.len()) };
+        files += f;
+        bytes += b;
+    }
+    if files > max_files || bytes > max_bytes {
+        return Err(format!(
+            "it holds {files} files / {} MB besides romfs and exefs (the limit is {max_files} files / {} MB): not installed. Put it into mods/ by hand if it should be.",
+            bytes / 1_000_000,
+            max_bytes / 1_000_000
+        ));
+    }
+    Ok((files, bytes))
+}
+
+/// What the Browse tab knows, as written into an installed mod: mod.json, source.json and the thumbnail to use.
+type Meta = (serde_json::Value, serde_json::Value, Option<PathBuf>);
+
 /// Copies one mod in: its romfs/ and exefs/ (named in lower case, as the game looks for them) and everything else it holds (see
-/// extra_entries), into a new folder first; then a mod already there of that name is swapped out (its mod.ini kept), and the new one
-/// takes its place.
-fn install_one(mods_dir: &Path, src: &Path, name: &str) -> Result<(), String> {
+/// extra_entries), plus what the Browse tab knows (meta), into a new folder first; then a mod already there of that name is swapped
+/// out (its mod.ini kept), and the new one takes its place. Whatever fails before the swap leaves mods/ as it was.
+fn install_one(mods_dir: &Path, src: &Path, name: &str, meta: Option<&Meta>) -> Result<(), String> {
     let target = mods_dir.join(name);
     let tmp = mods_dir.join(format!("{STAGE_PREFIX}new-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let r = (|| {
+        let extras = extra_entries(src)?;
         for part in ["romfs", "exefs"] {
             if let Some(d) = child_ci(src, part) {
-                copy_tree(&d, &tmp.join(part))?;
+                copy_tree(&d, &tmp.join(part), false)?;
             }
         }
         fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        for (n, p, is_dir) in extra_entries(src) {
+        for (n, p, is_dir) in extras {
             if is_dir {
-                copy_tree(&p, &tmp.join(&n))?;
+                copy_tree(&p, &tmp.join(&n), true)?;
             } else {
                 let k = fs::copy(&p, tmp.join(&n)).map_err(|e| format!("Could not copy {}: {e}", n.to_string_lossy()))?;
                 add_progress(k);
+            }
+        }
+        if let Some((manifest, source, thumb)) = meta {
+            if !tmp.join("mod.json").exists() {
+                fs::write(tmp.join("mod.json"), serde_json::to_vec_pretty(manifest).unwrap_or_default()).map_err(|e| format!("Could not write mod.json: {e}"))?;
+            }
+            fs::write(tmp.join("source.json"), serde_json::to_vec_pretty(source).unwrap_or_default()).map_err(|e| format!("Could not write source.json: {e}"))?;
+            let has_thumb = ["png", "jpg", "jpeg", "webp"].iter().any(|e| tmp.join(format!("thumb.{e}")).exists());
+            if let (false, Some(t)) = (has_thumb, thumb) {
+                if let Some(n) = t.file_name() {
+                    let _ = fs::copy(t, tmp.join(n)); // a thumbnail is only decoration
+                }
             }
         }
         if target.exists() {
@@ -621,31 +763,25 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
     let mut done = Vec::new();
     let mut needs_setup = false;
     let _p = ProgressScope;
-    // what install_one copies: romfs/, exefs/ and the mod's other folders and files (for the progress bar)
-    let part_bytes = |src: &Path| {
-        let parts = ["romfs", "exefs"].iter().filter_map(|p| child_ci(src, p)).map(|d| stats(&d).1).sum::<u64>();
-        parts + extra_entries(src).iter().map(|(_, p, d)| if *d { stats(p).1 } else { fs::metadata(p).map(|m| m.len()).unwrap_or(0) }).sum::<u64>()
-    };
-    set_progress("install", 0, names.iter().map(|(_, src)| part_bytes(src.as_path())).sum());
+    // before anything is installed: every mod is still in the source and its extra content is within the budget (so a later pick
+    // cannot fail for that after earlier ones are in); the total is what install_one copies, for the progress bar
+    let mut total = 0u64;
     for (name, src) in &names {
         if !(child_ci(src, "romfs").is_some() || child_ci(src, "exefs").is_some()) {
             return Err(format!("{name}: that mod is not in the source any more."));
         }
-        needs_setup |= stats(src).2 > 0;
-        install_one(mods_dir, src, name).map_err(|e| if done.is_empty() { e } else { format!("{e} ({} installed before it)", done.len()) })?;
-        if let Some((manifest, source, thumb)) = &meta {
-            let dir = mods_dir.join(name);
-            if !dir.join("mod.json").exists() {
-                let _ = fs::write(dir.join("mod.json"), serde_json::to_vec_pretty(manifest).unwrap_or_default());
-            }
-            let _ = fs::write(dir.join("source.json"), serde_json::to_vec_pretty(source).unwrap_or_default());
-            let has_thumb = ["png", "jpg", "jpeg", "webp"].iter().any(|e| dir.join(format!("thumb.{e}")).exists());
-            if let (false, Some(t)) = (has_thumb, thumb) {
-                if let Some(n) = t.file_name() {
-                    let _ = fs::copy(t, dir.join(n));
-                }
+        for part in ["romfs", "exefs"] {
+            if let Some(d) = child_ci(src, part) {
+                total += tree_size(&d, false).map_err(|e| format!("{name}: {e}"))?.1;
             }
         }
+        total += extra_entries(src).and_then(|x| extra_size(&x, EXTRA_MAX_FILES, EXTRA_MAX_BYTES)).map_err(|e| format!("{name}: {e}"))?.1;
+    }
+    set_progress("install", 0, total);
+    for (name, src) in &names {
+        // Set up has to build the game again for exefs patches (not for a patch-like file elsewhere in the mod)
+        needs_setup |= child_ci(src, "exefs").is_some_and(|d| stats(&d).2 > 0);
+        install_one(mods_dir, src, name, meta.as_ref()).map_err(|e| if done.is_empty() { e } else { format!("{e} ({} installed before it)", done.len()) })?;
         done.push(name.clone());
     }
     cancel_locked(session);
@@ -729,7 +865,11 @@ mod tests {
                 ("Chars/README.md", b"hi"),
                 ("Chars/source/gen.py", b"print()"),
                 ("Chars/.git/config", b"x"),
-                ("__MACOSX/Chars/._x", b"x"),
+                ("Chars/__MACOSX/Chars/._x", b"x"),
+                ("Chars/charloader/.cache/c.bin", b"x"),
+                ("Chars/charloader/__MACOSX/m.bin", b"x"),
+                ("Chars/charloader/._t.bin", b"x"),
+                ("Chars/romfs/.keep", b"romfs keeps its dotfiles, as before"),
             ],
         );
         let pv = inspect(&mods, &arc).unwrap();
@@ -740,8 +880,182 @@ mod tests {
         for f in ["romfs/data/x.bin", "exefs/loader.dll", "charloader/delta.jsonl", "charloader/data/t.bin", "emblemweave.json", "LICENSE", "README.md", "source/gen.py"] {
             assert!(m.join(f).is_file(), "{f} kept");
         }
-        assert!(!m.join(".git").exists());
-        assert!(!mods.join("__MACOSX").exists());
+        for f in [".git", "__MACOSX", "charloader/.cache", "charloader/__MACOSX", "charloader/._t.bin"] {
+            assert!(!m.join(f).exists(), "{f} left out");
+        }
+        assert!(m.join("romfs/.keep").is_file());
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    fn install_folder(mods: &Path, src: &Path, name: &str) -> Result<Installed, String> {
+        let pv = inspect(mods, src)?;
+        install(mods, &pv.session, &[Pick { rel: pv.candidates[0].rel.clone(), name: name.into() }])
+    }
+
+    fn names_in(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_launchers_own_names_are_files_or_the_install_fails_cleanly() {
+        let g = tmp("meta");
+        let mods = g.join("mods");
+        for bad in ["source.json", "mod.ini", "mod.json", "thumb.png"] {
+            let src = g.join(format!("src-{bad}"));
+            fs::create_dir_all(src.join("romfs")).unwrap();
+            fs::create_dir_all(src.join(bad)).unwrap();
+            let e = install_folder(&mods, &src, "M").unwrap_err();
+            assert!(e.contains("not a file"), "{bad}: {e}");
+            assert!(names_in(&mods).is_empty(), "nothing installed or left over for {bad}");
+        }
+        // the launcher's temporary file is not copied, whatever it is
+        let src = g.join("tmpnames");
+        fs::create_dir_all(src.join("romfs")).unwrap();
+        fs::create_dir_all(src.join("mod.ini.tmp")).unwrap();
+        fs::write(src.join("Mod.JSON"), "{}").unwrap();
+        install_folder(&mods, &src, "M").unwrap();
+        assert_eq!(names_in(&mods.join("M")), vec!["mod.json", "romfs"]);
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn a_browse_download_gets_its_metadata_before_the_swap_and_reinstall_keeps_mod_ini() {
+        let g = tmp("remote");
+        let mods = g.join("mods");
+        let remote = |dl: &Path| Remote { name: "Mm".into(), version: None, author: None, description: None, source: serde_json::json!({"id": 7}), thumb: None, download_dir: dl.to_path_buf() };
+        let go = |tag: &str, files: &[(&str, &[u8])]| {
+            let dl = g.join(tag);
+            fs::create_dir_all(&dl).unwrap();
+            let arc = dl.join("m.zip");
+            zip_of(&arc, files);
+            let pv = inspect_remote(&mods, &arc, remote(&dl)).unwrap();
+            install(&mods, &pv.session, &[Pick { rel: pv.candidates[0].rel.clone(), name: "Mm".into() }]).unwrap();
+        };
+        go("dl", &[("M/romfs/a.bin", b"1"), ("M/settings.ini", b"shipped"), ("M/old.txt", b"stale")]);
+        assert!(fs::read_to_string(mods.join("Mm/source.json")).unwrap().contains('7'));
+        assert!(mods.join("Mm/mod.json").is_file());
+        // reinstall: the player's mod.ini stays; files of the old install are gone and an edited settings.ini is replaced
+        fs::write(mods.join("Mm/mod.ini"), "romfs = off\n").unwrap();
+        fs::write(mods.join("Mm/settings.ini"), "edited").unwrap();
+        fs::write(mods.join("Mm/runtime.dat"), "x").unwrap();
+        go("dl2", &[("M/romfs/a.bin", b"2"), ("M/settings.ini", b"shipped")]);
+        assert!(fs::read_to_string(mods.join("Mm/mod.ini")).unwrap().contains("romfs = off"));
+        assert_eq!(fs::read_to_string(mods.join("Mm/settings.ini")).unwrap(), "shipped");
+        assert!(!mods.join("Mm/runtime.dat").exists() && !mods.join("Mm/old.txt").exists());
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn archives_with_paths_differing_only_in_case_are_refused() {
+        let g = tmp("case");
+        let mods = g.join("mods");
+        let arc = g.join("c.zip");
+        for files in [
+            vec![("A/romfs/x.bin", &b"1"[..]), ("A/RomFS/y.bin", b"2")],
+            vec![("A/romfs/x.bin", b"1"), ("A/Data/f.txt", b"1"), ("A/data/g.txt", b"2")],
+            vec![("A/romfs/x.bin", b"1"), ("A/readme.md", b"1"), ("A/README.MD", b"2")],
+        ] {
+            zip_of(&arc, &files);
+            let e = inspect(&mods, &arc).unwrap_err();
+            assert!(e.contains("differ only in case"), "{e}");
+            assert!(names_in(&mods).is_empty(), "no staging folder left");
+        }
+        // companion files keep being installed in lower case, as the Windows lookup did
+        zip_of(&arc, &[("A/romfs/x.bin", b"1"), ("A/README.MD", b"r"), ("A/Mod.JSON", b"{}"), ("A/Thumb.PNG", b"p"), ("A/License", b"l")]);
+        let pv = inspect(&mods, &arc).unwrap();
+        install(&mods, &pv.session, &[Pick { rel: pv.candidates[0].rel.clone(), name: "A".into() }]).unwrap();
+        assert_eq!(names_in(&mods.join("A")), vec!["License", "mod.json", "readme.md", "romfs", "thumb.png"]);
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn needs_setup_counts_patches_in_exefs_only() {
+        let g = tmp("setup");
+        let mods = g.join("mods");
+        let src = g.join("s");
+        fs::create_dir_all(src.join("romfs")).unwrap();
+        fs::create_dir_all(src.join("source")).unwrap();
+        fs::write(src.join("source/notes.ips"), "x").unwrap();
+        fs::write(src.join("romfs/p.pchtxt"), "x").unwrap();
+        assert!(!install_folder(&mods, &src, "A").unwrap().needs_setup);
+        fs::create_dir_all(src.join("exefs")).unwrap();
+        fs::write(src.join("exefs/p.pchtxt"), "x").unwrap();
+        assert!(install_folder(&mods, &src, "B").unwrap().needs_setup);
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn extra_content_has_a_budget_checked_before_the_first_mod_is_installed() {
+        let g = tmp("budget");
+        let mods = g.join("mods");
+        let src = g.join("s");
+        fs::create_dir_all(src.join("romfs")).unwrap();
+        fs::create_dir_all(src.join("data")).unwrap();
+        fs::write(src.join("data/a.bin"), vec![0u8; 3000]).unwrap();
+        fs::write(src.join("data/b.bin"), vec![0u8; 3000]).unwrap();
+        fs::write(src.join("data/.hidden"), vec![0u8; 9000]).unwrap();
+        let e = extra_entries(&src).unwrap();
+        assert_eq!(extra_size(&e, 10, 6000).unwrap(), (2, 6000), "hidden files are not counted");
+        assert!(extra_size(&e, 1, 6000).is_err() && extra_size(&e, 10, 5999).is_err());
+        // the real file budget, for a pick that comes after another
+        let pack = g.join("pack");
+        fs::create_dir_all(pack.join("Big/romfs")).unwrap();
+        fs::create_dir_all(pack.join("Big/many")).unwrap();
+        for i in 0..=EXTRA_MAX_FILES {
+            fs::write(pack.join("Big/many").join(i.to_string()), b"").unwrap();
+        }
+        fs::create_dir_all(pack.join("Small/romfs")).unwrap();
+        let pv = inspect(&mods, &pack).unwrap();
+        let picks: Vec<Pick> = pv.candidates.iter().map(|c| Pick { rel: c.rel.clone(), name: c.name.clone() }).collect();
+        assert_eq!(picks.len(), 2);
+        let e = install(&mods, &pv.session, &picks).unwrap_err();
+        assert!(e.contains("Big") && e.contains("not installed"), "{e}");
+        assert!(!mods.join("Small").exists() && !mods.join("Big").exists(), "nothing was installed");
+        cancel(&pv.session);
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_hidden_entries_are_left_out_at_every_depth() {
+        let g = tmp("hidden");
+        let mods = g.join("mods");
+        let src = g.join("s");
+        fs::create_dir_all(src.join("romfs")).unwrap();
+        fs::create_dir_all(src.join("data/sub")).unwrap();
+        fs::write(src.join("desktop.ini"), "x").unwrap();
+        fs::write(src.join("data/Thumbs.db"), "x").unwrap();
+        fs::write(src.join("data/sub/ok.bin"), "x").unwrap();
+        for f in ["desktop.ini", "data/Thumbs.db"] {
+            assert!(std::process::Command::new("attrib").arg("+h").arg(src.join(f)).status().unwrap().success());
+        }
+        install_folder(&mods, &src, "H").unwrap();
+        assert!(!mods.join("H/desktop.ini").exists() && !mods.join("H/data/Thumbs.db").exists());
+        assert!(mods.join("H/data/sub/ok.bin").is_file());
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn device_names_unicode_and_long_paths() {
+        for bad in ["COM\u{b9}", "lpt\u{b3}.txt", "a/COM\u{b2}", "COM1", "aux.txt"] {
+            assert!(safe_rel(bad).is_none(), "{bad}");
+        }
+        assert_eq!(clean_name("COM\u{b9}"), "Mod COM\u{b9}");
+        assert!(safe_rel("\u{65e5}\u{672c}\u{8a9e}/\u{30d5}\u{30a1}\u{30a4}\u{30eb}.txt").is_some());
+        assert!(safe_rel("COM\u{e9}").is_some() && safe_rel("COM12").is_some());
+        assert!(safe_rel(&"a".repeat(255)).is_some() && safe_rel(&"a".repeat(256)).is_none());
+        // an extra folder with a Unicode name and a deep path arrives whole
+        let g = tmp("uni");
+        let mods = g.join("mods");
+        let src = g.join("s");
+        let deep = src.join("\u{30c7}\u{30fc}\u{30bf}").join("d".repeat(40)).join("e".repeat(40)).join("\u{65e5}\u{672c}.bin");
+        fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        fs::write(&deep, "x").unwrap();
+        fs::create_dir_all(src.join("romfs")).unwrap();
+        install_folder(&mods, &src, "U").unwrap();
+        assert!(mods.join("U").join(deep.strip_prefix(&src).unwrap()).is_file());
         let _ = fs::remove_dir_all(&g);
     }
 
