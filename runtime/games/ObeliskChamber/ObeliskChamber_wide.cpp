@@ -48,7 +48,6 @@
 #include <cmath>
 #include <mutex>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -618,339 +617,8 @@ int hook_movie_draw(::Ctx* c, uint64_t, void*) {
 }
 
 
-// ---- talk portrait diagnostic: [fefw] portrait_diag (debug, off by default) ---------------------------------------------------------------
-// The talk layout's portrait is a Picture pane named "Face" (580x580, bottom left, its left edge on the 16:9 edge) whose texture the game
-// swaps at run time for the posed Spine face. To show more of the face on a wide output we need the size of that texture and how the
-// picture maps it: this logs, for the first few Face panes Picture::Calculate (kPictureCalc) sees, the pane's size, base position, global
-// matrix, parent chain and its raw words past the Pane base, following pointers two levels deep (material -> texture maps -> texture
-// info). Logs only; changes nothing. Independent of [fefw] ultrawide (works at 16:9 too).
-// Written to portrait_diag.txt in the working folder, not the log: the log's repeat limit drops a call site's lines after the first few
-// dozen, which cut the talk portrait's dump in the first test.
-FILE* diag_file() {
-    static FILE* f = std::fopen("portrait_diag.txt", "w");
-    return f;
-}
-void diag_dump(const char* what, uint64_t a, int words) {
-    FILE* f = diag_file();
-    if (!f || !a || !mem::is_mapped(a, static_cast<uint64_t>(words) * 8)) return;
-    for (int i = 0; i < words; ++i) {
-        if (i % 4 == 0) std::fprintf(f, "%s 0x%llx +0x%02x:", what, static_cast<unsigned long long>(a), i * 8);
-        std::fprintf(f, " %016llx", static_cast<unsigned long long>(rdv<uint64_t>(a + 8 * i)));
-        if (i % 4 == 3 || i == words - 1) std::fputc('\n', f);
-    }
-    std::fflush(f);
-}
-bool diag_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapped(v, 0x100); }
-
-// The Picture's texcoord quads and its material's texture maps, texture SRTs and texcoord gens, decoded as read in Picture::Calculate
-// (0x595740) and the material setup (0x588df0 / 0x5892e0): the picture holds the texcoord count at +0xf1 and the quads (4 x (u, v), 32
-// bytes each) at +0xf8; the material's +0x10 packs the counts (bits 0-1 maps, 2-3 SRTs, 4-5 gens) and +0x18 points at a block of the
-// maps (16 bytes each, the TextureInfo pointer at +8), then the SRTs (20 bytes: translate x, y, rotate, scale x, y), then the gens (16
-// bytes, the source at +1). The maps' first word (wrap and filter bits) is printed raw.
-void diag_material(uint64_t pane) {
-    FILE* f = diag_file();
-    if (!f) return;
-    const unsigned nq = rdv<uint8_t>(pane + 0xf1);
-    const uint64_t quads = rdv<uint64_t>(pane + 0xf8);
-    std::fprintf(f, "texcoords: capacity %u count %u at 0x%llx\n", rdv<uint8_t>(pane + 0xf0), nq, static_cast<unsigned long long>(quads));
-    for (unsigned q = 0; q < nq && q < 4 && quads && mem::is_mapped(quads + 32 * q, 32); ++q) {
-        const uint64_t a = quads + 32 * q;
-        std::fprintf(f, "  quad %u: (%f %f) (%f %f) (%f %f) (%f %f)\n", q, rdv<float>(a), rdv<float>(a + 4), rdv<float>(a + 8), rdv<float>(a + 12),
-                     rdv<float>(a + 16), rdv<float>(a + 20), rdv<float>(a + 24), rdv<float>(a + 28));
-    }
-    const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
-    if (!diag_ptr(mat)) return;
-    const uint32_t bits = rdv<uint32_t>(mat + 0x10);
-    const unsigned nmap = bits & 3, nsrt = (bits >> 2) & 3, ngen = (bits >> 4) & 3;
-    const uint64_t blk = rdv<uint64_t>(mat + 0x18);
-    std::fprintf(f, "material 0x%llx (vtable 0x%llx): bits 0x%08x -> %u maps, %u SRTs, %u gens; block 0x%llx\n", static_cast<unsigned long long>(mat),
-                 static_cast<unsigned long long>(rdv<uint64_t>(mat) - ws().base), bits, nmap, nsrt, ngen, static_cast<unsigned long long>(blk));
-    if (!blk || !mem::is_mapped(blk, 16 * nmap + 20 * nsrt + 16 * ngen + 8)) return;
-    for (unsigned i = 0; i < nmap; ++i) {
-        const uint64_t m = blk + 16 * i;
-        const uint64_t ti = rdv<uint64_t>(m + 8);
-        std::fprintf(f, "  texmap %u: word0 0x%016llx, info 0x%llx", i, static_cast<unsigned long long>(rdv<uint64_t>(m)), static_cast<unsigned long long>(ti));
-        if (diag_ptr(ti)) std::fprintf(f, " (info words %016llx %016llx %016llx %016llx)", static_cast<unsigned long long>(rdv<uint64_t>(ti)),
-                                      static_cast<unsigned long long>(rdv<uint64_t>(ti + 8)), static_cast<unsigned long long>(rdv<uint64_t>(ti + 16)),
-                                      static_cast<unsigned long long>(rdv<uint64_t>(ti + 24)));
-        std::fputc('\n', f);
-    }
-    for (unsigned i = 0; i < nsrt; ++i) {
-        const uint64_t s = blk + 16 * nmap + 20 * i;
-        std::fprintf(f, "  texSRT %u: translate (%f %f) rotate %f scale (%f %f)\n", i, rdv<float>(s), rdv<float>(s + 4), rdv<float>(s + 8),
-                     rdv<float>(s + 12), rdv<float>(s + 16));
-    }
-    for (unsigned i = 0; i < ngen; ++i) {
-        const uint64_t g = blk + 16 * nmap + 20 * nsrt + 16 * i;
-        std::fprintf(f, "  texgen %u: source %u, words %016llx %016llx\n", i, rdv<uint8_t>(g + 1), static_cast<unsigned long long>(rdv<uint64_t>(g)),
-                     static_cast<unsigned long long>(rdv<uint64_t>(g + 8)));
-    }
-    std::fflush(f);
-}
-
-void hook_portrait_diag(::Ctx* c, uint64_t, void*) {
-    const uint64_t pane = c->x[19];
-    if (!pane || !mem::is_mapped(pane, 0x200)) return;
-    const char* n = reinterpret_cast<const char*>(pane + kPaneName);
-    if (std::strncmp(n, "Face", 4) != 0) return;
-    // Each Face pane is dumped when first seen and once more 2 s later (the game may swap in the Spine texture after the first frame).
-    struct Seen {
-        uint64_t pane;
-        std::chrono::steady_clock::time_point t0;
-        bool second;
-    };
-    static std::mutex mu;
-    static std::vector<Seen> seen;
-    const auto now = std::chrono::steady_clock::now();
-    bool again = false;
-    {
-        std::lock_guard<std::mutex> lk(mu);
-        auto it = std::find_if(seen.begin(), seen.end(), [&](const Seen& e) { return e.pane == pane; });
-        if (it == seen.end()) {
-            if (seen.size() >= 8) return;
-            seen.push_back({pane, now, false});
-        } else {
-            if (it->second || now - it->t0 < std::chrono::seconds(2)) return;
-            it->second = again = true;
-        }
-    }
-    char name[25] = {};
-    std::memcpy(name, n, 24);
-    std::string chain;
-    for (uint64_t p = rdv<uint64_t>(pane + kPaneParent), i = 0; p && i < 8 && mem::is_mapped(p, 0xd0); p = rdv<uint64_t>(p + kPaneParent), ++i) {
-        char pn[25] = {};
-        std::memcpy(pn, reinterpret_cast<const char*>(p + kPaneName), 24);
-        chain = std::string(pn) + (chain.empty() ? "" : "/") + chain;
-    }
-    const uint64_t m = pane + kPaneGlbMtx;
-    if (!again) NXLOG_I(kTag, "portrait_diag: pane '%s' at %s/ (0x%llx, vtable 0x%llx): size %.1fx%.1f, base %u, matrix [%.3f %.3f %.3f %.1f | %.3f %.3f %.3f %.1f]",
-            name, chain.c_str(), static_cast<unsigned long long>(pane), static_cast<unsigned long long>(rdv<uint64_t>(pane) - ws().base),
-            rdv<float>(pane + kPaneSize), rdv<float>(pane + kPaneSize + 4), rdv<uint8_t>(pane + kPaneBase), rdv<float>(m), rdv<float>(m + 4),
-            rdv<float>(m + 8), rdv<float>(m + 0xc), rdv<float>(m + 0x10), rdv<float>(m + 0x14), rdv<float>(m + 0x18), rdv<float>(m + 0x1c));
-    if (FILE* f = diag_file()) {
-        std::fprintf(f, "\n%spane '%s' at %s/ (0x%llx, vtable 0x%llx): size %.1fx%.1f, base %u, matrix [%f %f %f %f | %f %f %f %f]\n", again ? "2 s later: " : "", name, chain.c_str(),
-                     static_cast<unsigned long long>(pane), static_cast<unsigned long long>(rdv<uint64_t>(pane) - ws().base), rdv<float>(pane + kPaneSize),
-                     rdv<float>(pane + kPaneSize + 4), rdv<uint8_t>(pane + kPaneBase), rdv<float>(m), rdv<float>(m + 4), rdv<float>(m + 8),
-                     rdv<float>(m + 0xc), rdv<float>(m + 0x10), rdv<float>(m + 0x14), rdv<float>(m + 0x18), rdv<float>(m + 0x1c));
-        std::fflush(f);
-    }
-    diag_dump("pane", pane, 64);
-    // The Picture's material (+0xd8) holds its texture maps at +0x18: entries of 16 bytes, the second word a TextureInfo pointer (the first
-    // test showed the talk face's map 0 swapped for the Spine texture after the first frame). Dump each TextureInfo and what it points to.
-    if (const uint64_t mat = rdv<uint64_t>(pane + 0xd8); diag_ptr(mat)) {
-        if (const uint64_t maps = rdv<uint64_t>(mat + 0x18); diag_ptr(maps)) {
-            for (int t = 0; t < 2; ++t) {
-                const uint64_t ti = rdv<uint64_t>(maps + 16 * t + 8);
-                if (!diag_ptr(ti)) continue;
-                char what[40];
-                std::snprintf(what, sizeof what, "texmap %d info ->", t);
-                diag_dump(what, ti, 32);
-                for (int j = 0; j < 32; ++j) {
-                    const uint64_t p2 = rdv<uint64_t>(ti + 8 * j);
-                    if (!diag_ptr(p2) || p2 - ws().base < 0x3000000) continue;
-                    std::snprintf(what, sizeof what, "  texmap %d info+0x%x ->", t, 8 * j);
-                    diag_dump(what, p2, 32);
-                }
-            }
-        }
-    }
-    diag_material(pane);
-    int n1 = 0;
-    for (int i = 0; i < 40 && n1 < 10; ++i) {
-        const uint64_t p1 = rdv<uint64_t>(pane + 0x60 + 8 * i);
-        if (!diag_ptr(p1) || (p1 >= pane && p1 < pane + 0x200) || p1 - ws().base < 0x3000000) continue;   // not the pane itself or the game's own tables
-        ++n1;
-        char what[32];
-        std::snprintf(what, sizeof what, "pane+0x%x ->", 0x60 + 8 * i);
-        diag_dump(what, p1, 32);
-        int n2 = 0;
-        for (int j = 0; j < 32 && n2 < 10; ++j) {
-            const uint64_t p2 = rdv<uint64_t>(p1 + 8 * j);
-            if (!diag_ptr(p2) || p2 == pane || p2 - ws().base < 0x3000000) continue;
-            ++n2;
-            std::snprintf(what, sizeof what, "  +0x%x+0x%x ->", 0x60 + 8 * i, 8 * j);
-            diag_dump(what, p2, 16);
-        }
-    }
-}
-
-// ---- talk portrait capture diagnostic (also [fefw] portrait_diag) ----------------------------------------------------------------------------
-// The Spine capture sizes its texture from the bounds of one slot's attachment (0x19434a0: findSlot by the name at 0x1b254e1, then the world
-// vertices, w = trunc((maxX - minX) * [wrapper + 0x360]) and the float size at wrapper + 0x348) and frames it with an ortho box on the
-// same bounds every frame (0x1947dd0, vertices re-read into the vector at wrapper + 0x550). This logs, per wrapper (first sight and 2 s
-// later), what a wider capture would have to change: the attachment's type and local data, its bone's world transform, the world bounds
-// and the wrapper's size fields. The site is the one portrait_smooth uses (0x1947e20 in the wrapper, after the setup call; x19 = the
-// wrapper). Offsets as the lifted code reads them: skeleton = [w + 0x60]; its slots vector at +0x30 (size +0x38, data +0x48); a slot's data
-// at +8 (name string at +0x10: length +0x18, chars +0x20), bone at +0x10, attachment at +0x58; a bone's a, b, worldX, c, d, worldY at
-// +0x78..+0x8c (0x17250..0x172a0); a region attachment's 8 vertex offsets in the vector at +0x48 (size +0x50, data +0x60, 0x1bc10).
-constexpr uint64_t kSpineWrapSite = 0x1947e20;
-constexpr uint64_t kCaptureSlotName = 0x1b254e1;   // the slot name 0x19434a0 makes a string of (0x1945188) for its findSlot call (0x194519c)
-constexpr uint64_t kRttiIs = 0x1c440;           // (rtti, other) -> bool, as 0x19434a0 uses it
-constexpr uint64_t kGotRegionRtti = 0x2170350;  // the first type 0x19434a0 tests (4 world points: region)
-constexpr uint64_t kGotVertexRtti = 0x2170358;  // the second (world vertices through vtable + 0x20: vertex / mesh)
-
-uint64_t call_ret(::Ctx* c, uint64_t fn, uint64_t a0, uint64_t a1) {
-    const ::Ctx saved = *c;
-    c->x[0] = a0, c->x[1] = a1;
-    dispatch_call(c, fn);
-    const uint64_t r = c->x[0];
-    *c = saved;
-    return r;
-}
-
-void diag_floats(FILE* f, const char* what, uint64_t a, int n) {
-    if (!mem::is_mapped(a, 4ull * n)) return;
-    for (int i = 0; i < n; ++i) {
-        if (i % 8 == 0) std::fprintf(f, "%s +0x%02x:", what, i * 4);
-        std::fprintf(f, " %g", static_cast<double>(rdv<float>(a + 4 * i)));
-        if (i % 8 == 7 || i == n - 1) std::fputc('\n', f);
-    }
-}
-
-void hook_capture_diag(::Ctx* c, uint64_t, void*) {
-    const uint64_t w = c->x[19];
-    if (!diag_ptr(w) || !mem::is_mapped(w, 0x580)) return;
-    struct Seen {
-        uint64_t w;
-        std::chrono::steady_clock::time_point t0;
-        bool second;
-    };
-    static std::mutex mu;
-    static std::vector<Seen> seen;
-    const auto now = std::chrono::steady_clock::now();
-    bool again = false;
-    {
-        std::lock_guard<std::mutex> lk(mu);
-        auto it = std::find_if(seen.begin(), seen.end(), [&](const Seen& e) { return e.w == w; });
-        if (it == seen.end()) {
-            if (seen.size() >= 8) return;
-            seen.push_back({w, now, false});
-        } else {
-            if (it->second || now - it->t0 < std::chrono::seconds(2)) return;
-            it->second = again = true;
-        }
-    }
-    FILE* f = diag_file();
-    if (!f) return;
-    const uint64_t base = ws().base;
-    std::fprintf(f, "\n%scapture wrapper 0x%llx (vtable 0x%llx): size [+0x348] %g x %g, scale [+0x360] %g, offset factor [+0x368] %g %g\n",
-                 again ? "2 s later: " : "", static_cast<unsigned long long>(w), static_cast<unsigned long long>(rdv<uint64_t>(w) - base),
-                 static_cast<double>(rdv<float>(w + 0x348)), static_cast<double>(rdv<float>(w + 0x34c)), static_cast<double>(rdv<float>(w + 0x360)),
-                 static_cast<double>(rdv<float>(w + 0x368)), static_cast<double>(rdv<float>(w + 0x36c)));
-    // the per-frame world vertices (vector at +0x550: count +0x558, data +0x568, 32 bytes each, x and y first)
-    {
-        const uint64_t n = rdv<uint64_t>(w + 0x558), d = rdv<uint64_t>(w + 0x568);
-        if (n > 0 && n < 4096 && diag_ptr(d) && mem::is_mapped(d, 32 * n)) {
-            float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
-            for (uint64_t i = 0; i < n; ++i) {
-                const float x = rdv<float>(d + 32 * i), y = rdv<float>(d + 32 * i + 4);
-                x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
-            }
-            std::fprintf(f, "frame vertices [+0x550]: %llu, x %g..%g (%g), y %g..%g (%g)\n", static_cast<unsigned long long>(n), static_cast<double>(x0),
-                         static_cast<double>(x1), static_cast<double>(x1 - x0), static_cast<double>(y0), static_cast<double>(y1), static_cast<double>(y1 - y0));
-            for (uint64_t i = 0; i < n && i < 6; ++i) {
-                char what[32];
-                std::snprintf(what, sizeof what, "  vertex %llu", static_cast<unsigned long long>(i));
-                diag_floats(f, what, d + 32 * i, 8);
-            }
-        } else {
-            std::fprintf(f, "frame vertices [+0x550]: count %llu, data 0x%llx (not read)\n", static_cast<unsigned long long>(n), static_cast<unsigned long long>(d));
-        }
-    }
-    // the capture's slot, found as findSlot (0x1efe0) does, by the name the setup passes it (the game's string at 0x1b254e1)
-    const uint64_t skel = rdv<uint64_t>(w + 0x60);
-    if (!diag_ptr(skel)) {
-        std::fprintf(f, "skeleton [+0x60] 0x%llx: not mapped\n", static_cast<unsigned long long>(skel));
-        std::fflush(f);
-        return;
-    }
-    const uint64_t nslots = rdv<uint64_t>(skel + 0x38), slots = rdv<uint64_t>(skel + 0x48);
-    const char* want = reinterpret_cast<const char*>(base + kCaptureSlotName);
-    const uint64_t want_len = mem::is_mapped(base + kCaptureSlotName, 32) ? strnlen(want, 32) : 0;
-    uint64_t slot = 0;
-    for (uint64_t i = 0; want_len > 0 && want_len < 32 && i < nslots && i < 1024 && diag_ptr(slots) && mem::is_mapped(slots + 8 * i, 8); ++i) {
-        const uint64_t s = rdv<uint64_t>(slots + 8 * i);
-        const uint64_t sd = diag_ptr(s) ? rdv<uint64_t>(s + 8) : 0;
-        if (!diag_ptr(sd) || rdv<uint64_t>(sd + 0x18) != want_len) continue;
-        const uint64_t chars = rdv<uint64_t>(sd + 0x20);
-        if (chars && mem::is_mapped(chars, want_len) && std::memcmp(reinterpret_cast<const void*>(chars), want, want_len) == 0) {
-            slot = s;
-            break;
-        }
-    }
-    std::fprintf(f, "skeleton 0x%llx: %llu slots, capture slot 0x%llx\n", static_cast<unsigned long long>(skel), static_cast<unsigned long long>(nslots),
-                 static_cast<unsigned long long>(slot));
-    if (!slot) {
-        std::fflush(f);
-        return;
-    }
-    const uint64_t bone = rdv<uint64_t>(slot + 0x10);
-    float ba = 1, bb = 0, bc = 0, bd = 1, bx = 0, by = 0;
-    if (diag_ptr(bone) && mem::is_mapped(bone, 0x90)) {
-        ba = rdv<float>(bone + 0x78), bb = rdv<float>(bone + 0x7c), bx = rdv<float>(bone + 0x80);
-        bc = rdv<float>(bone + 0x84), bd = rdv<float>(bone + 0x88), by = rdv<float>(bone + 0x8c);
-        std::fprintf(f, "bone 0x%llx: a %g b %g c %g d %g worldX %g worldY %g (det %g: %s)\n", static_cast<unsigned long long>(bone), static_cast<double>(ba),
-                     static_cast<double>(bb), static_cast<double>(bc), static_cast<double>(bd), static_cast<double>(bx), static_cast<double>(by),
-                     static_cast<double>(ba * bd - bb * bc), ba * bd - bb * bc < 0 ? "flipped" : "not flipped");
-        diag_floats(f, "  bone floats from +0x20", bone + 0x20, 24);
-    }
-    const uint64_t att = rdv<uint64_t>(slot + 0x58);
-    if (!diag_ptr(att)) {
-        std::fprintf(f, "attachment [+0x58] 0x%llx: none\n", static_cast<unsigned long long>(att));
-        std::fflush(f);
-        return;
-    }
-    const uint64_t get_rtti = vfn(att, 0x10);
-    const uint64_t rtti = get_rtti && fn_lookup(get_rtti) ? call_ret(c, get_rtti, att, 0) : 0;
-    const bool can_test = rtti && fn_lookup(base + kRttiIs);
-    const bool region = can_test && (call_ret(c, base + kRttiIs, rtti, rdv<uint64_t>(base + kGotRegionRtti)) & 1);
-    const bool vertex = can_test && !region && (call_ret(c, base + kRttiIs, rtti, rdv<uint64_t>(base + kGotVertexRtti)) & 1);
-    std::string aname;
-    {
-        const uint64_t len = rdv<uint64_t>(att + 0x10), chars = rdv<uint64_t>(att + 0x18);
-        if (len > 0 && len < 64 && chars && mem::is_mapped(chars, len)) aname.assign(reinterpret_cast<const char*>(chars), len);
-    }
-    std::fprintf(f, "attachment 0x%llx (vtable 0x%llx, getRTTI 0x%llx, rtti 0x%llx): %s, name '%s'\n", static_cast<unsigned long long>(att),
-                 static_cast<unsigned long long>(rdv<uint64_t>(att) - base), static_cast<unsigned long long>(get_rtti ? get_rtti - base : 0),
-                 static_cast<unsigned long long>(rtti), region ? "region" : vertex ? "vertex (mesh)" : "unknown type", aname.c_str());
-    diag_floats(f, "  attachment floats", att, 64);
-    if (region) {
-        const uint64_t n = rdv<uint64_t>(att + 0x50), d = rdv<uint64_t>(att + 0x60);
-        if (n >= 8 && diag_ptr(d)) {
-            float lx0 = 1e30f, lx1 = -1e30f, ly0 = 1e30f, ly1 = -1e30f, wx0 = 1e30f, wx1 = -1e30f, wy0 = 1e30f, wy1 = -1e30f;
-            for (int i = 0; i < 4; ++i) {
-                const float x = rdv<float>(d + 8 * i), y = rdv<float>(d + 8 * i + 4);
-                const float X = x * ba + y * bb + bx, Y = x * bc + y * bd + by;
-                std::fprintf(f, "  corner %d: local (%g %g) world (%g %g)\n", i, static_cast<double>(x), static_cast<double>(y), static_cast<double>(X),
-                             static_cast<double>(Y));
-                lx0 = std::min(lx0, x), lx1 = std::max(lx1, x), ly0 = std::min(ly0, y), ly1 = std::max(ly1, y);
-                wx0 = std::min(wx0, X), wx1 = std::max(wx1, X), wy0 = std::min(wy0, Y), wy1 = std::max(wy1, Y);
-            }
-            std::fprintf(f, "  region local x %g..%g y %g..%g; world x %g..%g (%g) y %g..%g (%g)\n", static_cast<double>(lx0), static_cast<double>(lx1),
-                         static_cast<double>(ly0), static_cast<double>(ly1), static_cast<double>(wx0), static_cast<double>(wx1), static_cast<double>(wx1 - wx0),
-                         static_cast<double>(wy0), static_cast<double>(wy1), static_cast<double>(wy1 - wy0));
-        } else {
-            std::fprintf(f, "  region offsets [+0x48]: size %llu data 0x%llx (not read)\n", static_cast<unsigned long long>(n), static_cast<unsigned long long>(d));
-        }
-    } else {
-        // vectors in the attachment (vtable, size, capacity, data): the mesh's vertices are among them; even ones as (x, y) pairs
-        for (uint64_t o = 0x8; o + 0x20 <= 0x180 && mem::is_mapped(att + o, 0x20); o += 8) {
-            const uint64_t n = rdv<uint64_t>(att + o + 8), cap = rdv<uint64_t>(att + o + 16), d = rdv<uint64_t>(att + o + 24);
-            if (!diag_ptr(rdv<uint64_t>(att + o)) || n == 0 || n > cap || cap > 100000 || !diag_ptr(d) || !mem::is_mapped(d, 4 * n)) continue;
-            float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
-            for (uint64_t i = 0; i + 1 < n; i += 2) {
-                const float x = rdv<float>(d + 4 * i), y = rdv<float>(d + 4 * i + 4);
-                x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
-            }
-            std::fprintf(f, "  vector at +0x%llx: size %llu; as float pairs x %g..%g y %g..%g\n", static_cast<unsigned long long>(o),
-                         static_cast<unsigned long long>(n), static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(y0), static_cast<double>(y1));
-            diag_floats(f, "    first", d, static_cast<int>(std::min<uint64_t>(n, 16)));
-        }
-    }
-    std::fflush(f);
-    NXLOG_I(kTag, "portrait_diag: capture wrapper 0x%llx: size %g x %g, capture attachment %s (portrait_diag.txt)", static_cast<unsigned long long>(w),
-            static_cast<double>(rdv<float>(w + 0x348)), static_cast<double>(rdv<float>(w + 0x34c)), region ? "region" : vertex ? "mesh" : "unknown");
-}
+// A guest pointer worth following: aligned, above the null page, and mapped.
+bool guest_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapped(v, 0x100); }
 
 // ---- talk portrait shown wider: [fefw] portrait_full (on with ultrawide by default) -----------------------------------------------------------------
 // The talk portrait is a Spine skeleton drawn into a texture that the talk layout's Face picture (580x580 layout pixels, left edge on the
@@ -1025,7 +693,7 @@ Full& fl() {
 void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     Full& F = fl();
     const uint64_t d = rdv<uint64_t>(att + kRegionOffsets);
-    if (rdv<uint64_t>(att + 0x50) != 8 || !diag_ptr(d)) return;
+    if (rdv<uint64_t>(att + 0x50) != 8 || !guest_ptr(d)) return;
     float x[4];
     for (int i = 0; i < 4; ++i) x[i] = rdv<float>(d + 8 * i);
     std::lock_guard<std::mutex> lk(F.mu);
@@ -1040,9 +708,9 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
         }
         it->att = 0;   // another attachment at this address: forget the old one
     }
-    if (!talk || !diag_ptr(slot)) return;
+    if (!talk || !guest_ptr(slot)) return;
     const uint64_t bone = rdv<uint64_t>(slot + 0x10);
-    if (!diag_ptr(bone)) return;
+    if (!guest_ptr(bone)) return;
     const float a = rdv<float>(bone + kBoneA), b = rdv<float>(bone + kBoneA + 4), cc = rdv<float>(bone + kBoneA + 12);
     if (!(std::fabs(a) > 1e-3f) || std::fabs(b) > 1e-3f * std::fabs(a) || std::fabs(cc) > 1e-3f * std::fabs(a)) return;   // rotated: left alone
     float lo = x[0], hi = x[0];
@@ -1078,12 +746,12 @@ void full_rtti_wrap(::Ctx* c) {
     const uint64_t base = ws().base;
     const uint64_t lr = c->x[30], att = c->x[0];
     const bool setup = lr == base + kSetupRttiRet;
-    if ((setup || lr == base + kFrameRttiRet) && diag_ptr(att)) {
+    if ((setup || lr == base + kFrameRttiRet) && guest_ptr(att)) {
         const uint64_t w = setup ? c->x[19] : c->x[19] - 0x550;
-        if (diag_ptr(w) && mem::is_mapped(w, 0x580) && rdv<uint64_t>(w) == base + kWrapperVt) {
+        if (guest_ptr(w) && mem::is_mapped(w, 0x580) && rdv<uint64_t>(w) == base + kWrapperVt) {
             const uint64_t cmd = rdv<uint64_t>(w + 8);
-            const uint64_t cb = diag_ptr(cmd) ? rdv<uint64_t>(cmd + 0x78) : 0;
-            const bool talk = diag_ptr(cb) && rdv<uint64_t>(cb) == base + kTalkCallbackVt;
+            const uint64_t cb = guest_ptr(cmd) ? rdv<uint64_t>(cmd + 0x78) : 0;
+            const bool talk = guest_ptr(cb) && rdv<uint64_t>(cb) == base + kTalkCallbackVt;
             full_set_region(att, setup ? c->x[24] : 0, w, talk);
         }
     }
@@ -1092,7 +760,7 @@ void full_rtti_wrap(::Ctx* c) {
 
 // The texture size a capture's TextureInfo holds (u16 w, h at +0x10), or false.
 bool capture_size(uint64_t info, int* w, int* h) {
-    if (!diag_ptr(info) || rdv<uint64_t>(info) != ws().base + kCaptureInfoVt) return false;
+    if (!guest_ptr(info) || rdv<uint64_t>(info) != ws().base + kCaptureInfoVt) return false;
     *w = rdv<uint16_t>(info + 0x10);
     *h = rdv<uint16_t>(info + 0x12);
     return *w > 0 && *h > 0;
@@ -1123,7 +791,7 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
     if (!parent || !mem::is_mapped(parent, 0xd0) || !pane_named(parent, "N_Face")) return;
     const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
-    if (!diag_ptr(mat)) return;
+    if (!guest_ptr(mat)) return;
     const uint32_t bits = rdv<uint32_t>(mat + 0x10);
     const unsigned nmap = bits & 3, nsrt = (bits >> 2) & 3;
     const uint64_t blk = rdv<uint64_t>(mat + 0x18);
@@ -1268,12 +936,6 @@ void portrait_install(uint64_t base) {
                     mode.c_str(), n, cap);
         }
     }
-    if (!config_get_bool("fefw", "portrait_diag", false)) return;
-    ws().base = base;   // for the vtable offsets in the log (wide_install sets the same value)
-    hook_add_inline(base + kPictureCalc, &hook_portrait_diag);
-    hook_add_inline(base + kSpineWrapSite, &hook_capture_diag);
-    NXLOG_I(kTag, "[fefw] portrait_diag = 1: logging the talk portrait's Face pane (first 6) at Picture::Calculate and its Spine capture (site 0x%llx)",
-            static_cast<unsigned long long>(kSpineWrapSite));
 }
 
 void wide_remove() {

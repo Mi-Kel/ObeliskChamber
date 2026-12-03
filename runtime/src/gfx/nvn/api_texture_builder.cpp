@@ -11,16 +11,9 @@
 // GetZCullStorageSize (the manager). nvnTextureBuilderGetDevice, GetPackagedTextureLayout and GetRawStorageClass have no NVN1
 // signature (the table says '?'); they follow the NVN2 driver (sdk 0x5EE2A0, 0x5EE380, 0x5EE9A0), see each.
 #include <algorithm>
-#include <atomic>
 #include <cstring>
-#include <string>
 
 #include "nvn_impl.h"
-#include "nxrt/abi.h"
-#include "nxrt/config.h"
-#include "nxrt/kernel.h"
-#include "nxrt/log.h"
-#include "nxrt/memory.h"
 
 namespace nxrt::nvn {
 namespace {
@@ -51,8 +44,6 @@ void edit_b(NVNtextureBuilder* b, F f) {
     store_b(b, d);
 }
 
-void trace_size(int width, int height);   // [diag] tex_size_trace, below
-
 void nvnTextureBuilderSetDevice(NVNtextureBuilder* b, NVNdevice* device) { edit_b(b, [&](TexBuilderData& d) { d.device = device; }); }
 void nvnTextureBuilderSetDefaults(NVNtextureBuilder* b) {
     std::memset(b, 0, sizeof(NVNtextureBuilder));
@@ -71,40 +62,14 @@ void nvnTextureBuilderSetTarget(NVNtextureBuilder* b, NVNtextureTarget target) {
 }
 // Downsample chains can reach zero at small host resolutions. Normalize at the
 // builder boundary so storage queries, allocation and image creation agree.
-void nvnTextureBuilderSetWidth(NVNtextureBuilder* b, int width) { trace_size(width, 0); edit_b(b, [&](TexBuilderData& d) { d.width = std::max(1, width); }); }
+void nvnTextureBuilderSetWidth(NVNtextureBuilder* b, int width) { edit_b(b, [&](TexBuilderData& d) { d.width = std::max(1, width); }); }
 void nvnTextureBuilderSetHeight(NVNtextureBuilder* b, int height) { edit_b(b, [&](TexBuilderData& d) { d.height = std::max(1, height); }); }
 void nvnTextureBuilderSetDepth(NVNtextureBuilder* b, int depth) { edit_b(b, [&](TexBuilderData& d) { d.depth = depth; }); }
 // Sizes as smo: 1D sets height and depth to 1; 2D sets depth to 1; the target is left as it was set.
 void nvnTextureBuilderSetSize1D(NVNtextureBuilder* b, int width) {
     edit_b(b, [&](TexBuilderData& d) { d.width = std::max(1, width); d.height = 1; d.depth = 1; });
 }
-// [diag] tex_size_trace = N (debug, 0 = off): a 2D size with width or height N logs the guest caller and its frame chain (at most 16
-// times), to find which game code makes a texture of that size (#282 follow-up: the talk portrait's 986x986 Spine texture).
-void trace_size(int width, int height) {
-    static const int64_t want = config_get_int("diag", "tex_size_trace", 0);
-    if (want <= 0 || (width != want && height != want)) return;
-    static std::atomic<int> n{0};
-    if (n.fetch_add(1) >= 16) return;
-    ::Ctx* c = kernel::current_ctx();
-    if (!c) return;
-    std::string chain;
-    char buf[32];
-    uint64_t fp = c->x[29];
-    for (int i = 0; i < 12 && fp && (fp & 7) == 0 && mem::is_mapped(fp, 16); ++i) {
-        uint64_t lr;
-        std::memcpy(&lr, reinterpret_cast<const void*>(fp + 8), 8);
-        std::snprintf(buf, sizeof buf, " 0x%llx", static_cast<unsigned long long>(lr));
-        chain += buf;
-        uint64_t next;
-        std::memcpy(&next, reinterpret_cast<const void*>(fp), 8);
-        if (next <= fp) break;
-        fp = next;
-    }
-    NXLOG_I("nvn", "tex_size_trace: texture %dx%d, lr 0x%llx, fn 0x%llx, frames%s", width, height, static_cast<unsigned long long>(c->x[30]),
-            static_cast<unsigned long long>(c->fn), chain.c_str());
-}
 void nvnTextureBuilderSetSize2D(NVNtextureBuilder* b, int width, int height) {
-    trace_size(width, height);
     edit_b(b, [&](TexBuilderData& d) { d.width = std::max(1, width); d.height = std::max(1, height); d.depth = 1; });
 }
 void nvnTextureBuilderSetSize3D(NVNtextureBuilder* b, int width, int height, int depth) {
