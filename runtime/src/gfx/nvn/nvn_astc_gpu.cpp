@@ -263,7 +263,10 @@ std::vector<Chunk> plan_chunks(const Job& j) {
 VkDeviceSize round_up(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
 
 // Makes sc hold the largest chunk. False: the buffer could not be made (sc is then empty).
-bool scratch_fit(Scratch& sc, const std::vector<Chunk>& chunks, const std::function<void(gfx::Buffer)>& retire) {
+// remade (optional): set when the scratch is a new buffer, whose descriptor sets must be written again. Comparing VkBuffer handles cannot
+// tell: a buffer destroyed at once (the async contexts' scratch) can hand its handle value straight to the new one.
+bool scratch_fit(Scratch& sc, const std::vector<Chunk>& chunks, const std::function<void(gfx::Buffer)>& retire, bool* remade = nullptr) {
+    if (remade) *remade = false;
     VkDeviceSize in = 0, out = 0, bc = 0;
     for (const Chunk& c : chunks) {
         in = std::max(in, c.in);
@@ -288,6 +291,7 @@ bool scratch_fit(Scratch& sc, const std::vector<Chunk>& chunks, const std::funct
     sc.cap_in = in;
     sc.cap_out = out;
     sc.cap_bc = bc;
+    if (remade) *remade = true;
     return true;
 }
 
@@ -1255,12 +1259,12 @@ Pass run_work(Work& w, Frame& f, bool budgeted) {
     if (end == w.next) return Pass::More;
     const bool last = end == w.j.rg.size();
     const std::vector<Chunk> chunks = plan_chunks(j);
-    const gfx::Buffer before = s.sc.buf;
-    if (!scratch_fit(s.sc, chunks, [](gfx::Buffer old) { defer_destroy_vk([old]() mutable { device().destroy_buffer(old); }); })) {
+    bool remade = false;
+    if (!scratch_fit(s.sc, chunks, [](gfx::Buffer old) { defer_destroy_vk([old]() mutable { device().destroy_buffer(old); }); }, &remade)) {
         update_work();
         return Pass::Failed;
     }
-    if (s.sc.buf.buffer != before.buffer) ++s.sc_gen;
+    if (remade) ++s.sc_gen;
     update_work();
     if (s.set_serial != f.serial || s.set_gen != s.sc_gen || !s.set_dec || !s.set_enc) {   // sets of this submission's pool, over the current scratch
         s.set_dec = f.alloc_set(s.dsl);
@@ -1519,9 +1523,12 @@ Pass run_work_async(Work& w, Frame& f) {
     if (end == w.next) return Pass::More;
     const bool last = end == w.j.rg.size();
     const std::vector<Chunk> chunks = plan_chunks(j);
-    const gfx::Buffer before = c.sc.buf;
-    if (!scratch_fit(c.sc, chunks, [](gfx::Buffer old) { device().destroy_buffer(old); })) return Pass::Failed;   // (a free context's scratch is idle)
-    if (c.sc.buf.buffer != before.buffer || !c.sets_ok) {
+    // A new scratch always gets its sets written again. The old one is destroyed at once, so the new buffer can come back with the same
+    // handle value: a handle comparison then kept the sets of the old buffer and its old offsets (cap_in / cap_out) while the copies used the
+    // new ones. That fits the wrong-colour textures seen with async_compute on (Dec 2026: 1 run in 4 or 5, nothing in the log).
+    bool remade = false;
+    if (!scratch_fit(c.sc, chunks, [](gfx::Buffer old) { device().destroy_buffer(old); }, &remade)) return Pass::Failed;   // (a free context's scratch is idle)
+    if (remade || !c.sets_ok) {
         write_sets(c.sc, c.dec, c.enc);
         c.sets_ok = true;
     }
