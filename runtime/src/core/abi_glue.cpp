@@ -91,7 +91,7 @@ void stx_diag(Ctx* c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, 
 // Memory for native routines that hand out guest-visible blocks (fefw_hle.cpp's small allocations): from the kernel region, never freed.
 uint64_t nx_small_chunk(uint64_t bytes) {
     const uint64_t a = nxrt::mem::alloc_kernel(bytes, 64ull << 10);
-    if (a) nxrt::mem::kernel_mark_pinned(a, (bytes + 0xffff) & ~0xffffull);   // mods' is_mapped checks answer without VirtualQuery
+    if (a) nxrt::mem::kernel_mark_pinned(a, bytes);   // mods' is_mapped checks answer without VirtualQuery (whole 64 KiB blocks only)
     NXLOG_I("alloc", "nx_small_chunk: %llu KiB at 0x%llx for native small allocations", static_cast<unsigned long long>(bytes >> 10),
             static_cast<unsigned long long>(a));
     return a;

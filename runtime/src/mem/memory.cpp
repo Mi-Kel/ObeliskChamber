@@ -317,8 +317,11 @@ bool init(const Config& cfg) {
     return true;
 }
 
+void kernel_unpin_all();   // below, with the table
+
 void shutdown() {
     std::lock_guard lk(g_state_mu);
+    kernel_unpin_all();       // the kernel region is released below
     {
         std::lock_guard hl(g_heap_mu);
         for (auto& [view, rec] : g_aliases) {
@@ -546,9 +549,13 @@ bool kernel_pinned(uint64_t start, uint64_t end) {
 }  // namespace
 
 void kernel_mark_pinned(uint64_t addr, uint64_t size) {
-    if (addr < kKernelBase || size == 0 || addr + size > kKernelBase + kKernelSize || (addr | size) % kPinnedGran) return;
+    if (addr < kKernelBase || size == 0 || size > kKernelBase + kKernelSize - addr || (addr | size) % kPinnedGran) return;   // whole granules only
     for (uint64_t g = (addr - kKernelBase) / kPinnedGran, g1 = (addr + size - kKernelBase) / kPinnedGran; g < g1; ++g)
         g_kernel_pinned[g / 64].fetch_or(1ull << (g % 64), std::memory_order_release);
+}
+
+void kernel_unpin_all() {
+    for (auto& w : g_kernel_pinned) w.store(0, std::memory_order_relaxed);
 }
 
 bool is_mapped(uint64_t addr, uint64_t size) {
