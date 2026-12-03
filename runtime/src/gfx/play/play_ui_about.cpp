@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "nxrt/config.h"
 #include "nxrt/game.h"
+#include "nxrt/log.h"
 #include "nxrt/services.h"
 #include "play_ui.h"
 
@@ -99,7 +100,7 @@ void draw_about_page(const std::string& settings_path) {
     path_row("Working folder", absolute("."));
     path_row("Settings (controls)", absolute(settings_path), "Written by Apply and save.");
     if (info.game_ini && *info.game_ini) path_row("Game ini", absolute(info.game_ini), "Runtime options ([fs], [nvn], [audio] ...); docs/CONFIG.md lists the keys.");
-    path_row("Log", absolute(config_get_str("log", "path", "nxrt.log")));
+    path_row("Log", *log_path() ? absolute(log_path()) : std::string("none"));   // the file actually open (NXRT_LOG, [log] path, --log or the game's default)
     path_row("RomFS", absolute(services::romfs_dir()), "[fs] romfs");
     path_row("ExeFS", exefs_dir(), "[fs] exefs; --exefs on the command line wins.");
     path_row("Save data", absolute(services::save_dir()), "[fs] save_dir");

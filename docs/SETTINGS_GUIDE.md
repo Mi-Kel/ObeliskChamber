@@ -4,8 +4,13 @@ This guide covers the settings a player might want to change, says what each one
 For most people the defaults are right. The launcher's **Settings**, the **F1** menu and **+ > System > Recomp Options** in the
 game cover the common ones, so you rarely need to edit a file by hand.
 
-Every setting, including the developer and test keys left out here, is listed in
-[runtime/docs/CONFIG.md](../runtime/docs/CONFIG.md).
+This is one of three settings documents:
+
+- **This guide:** what a player might change, by topic.
+- **[runtime/docs/CONFIG.md](../runtime/docs/CONFIG.md):** the full reference. It lists every setting with its default and what it does,
+  grouped by topic (mods, frame rate, shaders, textures, GPU memory, CPU and threads...).
+- **[runtime/docs/CONFIG_DEV.md](../runtime/docs/CONFIG_DEV.md):** keys for logging, profiling, measuring and testing. You only need them
+  when a developer asks for a log with one of them.
 
 ## Where settings live
 
@@ -34,6 +39,24 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 | **An HDR TV or monitor** | `[hdr] mode = native` | The game's own HDR picture, as on a Switch 2 on an HDR TV |
 | **A 120 Hz or faster display** | `[fefw] fps120 = 1` (F1 > Frame rate) | `frame_fixes` keeps capes, hair, physics, dialogue typing and the map at their real speed at 60 and 120 fps |
 | **Linux / Steam Deck** | The **Low** preset, or **Medium** with a lower render scale | The Deck's GPU is in the integrated-GPU group above |
+
+## Mods
+
+Mods go in the `mods` folder of the game folder (`[fs] mods`), one folder per mod, in the layout the emulators use
+(`mods/<name>/romfs`, `mods/<name>/exefs`). The launcher's **Mods** page and **DLC / Mods** on the title screen switch them on and off.
+The defaults handle mods made for Eden, yuzu, fefw-recomp and EmblemWeave the way those do, so most players change nothing here.
+
+| Key | Default | What it does | Change it if... |
+|---|---|---|---|
+| `[fs] mods` | `mods` | The mods folder | You keep mods elsewhere |
+| `[fs] mod_priority` | `first` | When two mods have the same file, the mod whose folder name sorts first wins, as on Eden | A mod pack was made for the old order: `last` |
+| `[fs] dll_mods` | `true` | Code mods (`*.dll` in a mod's `exefs/`) are loaded | `false` to rule out code mods while hunting a crash |
+| `[fefw] mod_menu` | `true` | **DLC / Mods** on the title screen | `false` for the game's own DLC entry |
+| `[gfx] mods_key` | `F8` | Shows the Mods window, where code mods put their panels | Another mod uses F8 |
+| `[memory] unmapped_access` | `zero` | A mod that reads memory nothing is mapped at reads zeros, as on the emulators, instead of crashing | Leave it |
+
+Being tested (off by default, for mods that behave differently here than on Eden): `[fs] mod_name_case = exact`,
+`[mods] exefs_order = eden` and `[memory] unmapped_eden = true`. CONFIG.md explains each one.
 
 ## Graphics presets
 
@@ -235,19 +258,8 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
 
-## Diagnostics: for bug reports and testing
+## Logs for bug reports
 
-Leave these at their defaults unless you're testing or someone asked for a log with them.
-
-| Key | Default | What it does |
-|---|---|---|
-| `[fefw] clock_log` | `10` | Logs how fast the game's clock runs against real time (`1.000x` is right) |
-| `[prof] gpu_stats` | `0` | `N`: GPU time per frame, draws and barriers in the log every N frames |
-| `[prof] hitch_ms` | `0` | Logs a breakdown of every frame slower than N ms |
-| `[nvn] replay_stats` | `0` | Render-thread time per frame in the log |
-| `[nvn] rt_check` | `0` | Checks every skipped slot of the held-result short path. Costs 15 to 25 fps: testing only |
-| `[nvn] out_prog_ab` | `0` | Switches the held-result short path on and off in alternate stats windows |
-| `[fefw] ultrawide_map_diag` | `0` | Logs world map vertices left wide on an ultrawide output |
-| `[dlss] test_fail_after_s` | `0` | Fakes one DLSS failure after N seconds, to watch it recover |
-| `[gfx] validation` | `false` | Loads the Vulkan validation layer (needs the Vulkan SDK) |
-| `[gfx] log_fps` | `false` | One line a second with the frame rate |
+The game writes `ObeliskChamber.log` in the game folder. Attach it to a bug report, together with `ObeliskChamber_crash.txt` or
+`ObeliskChamber_freeze.txt` when there is one. `[log] level = debug` writes more, if a developer asks for it. The keys for profiling,
+tracing and testing are in [runtime/docs/CONFIG_DEV.md](../runtime/docs/CONFIG_DEV.md).

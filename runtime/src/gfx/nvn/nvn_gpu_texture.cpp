@@ -3858,7 +3858,7 @@ void log_texture_census(const char* why) {
                                               "storage reused by a newer texture", "orphan images", "shared images", "in no texture pool",
                                               "of those CPU-filled, not rendered", "pooled, not registered again for 60 s",
                                               "pooled, registered before the previous census", "duplicate copies (same shape and bytes)"};
-    static const bool hash_on = nxrt::config_get_int("diag", "load_census", 1) >= 2;
+    static const bool hash_on = nxrt::config_get_int("diag", "load_census", 0) >= 2;
     std::unordered_map<uint64_t, int> copies;   // shape and content hash -> textures seen
     static uint32_t prev_census_ms = 0;
     const uint32_t now_ms = texture_clock_ms();

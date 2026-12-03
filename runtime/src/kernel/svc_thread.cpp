@@ -48,6 +48,7 @@ void svc_exit_process(::Ctx* c) {
     NXLOG_I("runtime", "state at svcExitProcess:\n%s", summary().c_str());
     load_log_flush();
     session_log("session at exit");
+    prof_sampler_stop();                             // the sampling profiler's last samples (ExitProcess would end its thread mid-tick)
     log_flush();
     profile_flush();                                 // profile-guided builds: ExitProcess skips the profile runtime's atexit
     ExitProcess(0);
@@ -135,7 +136,7 @@ void svc_signal_event(::Ctx* c) {              // w0 event handle (writable)
     auto e = handle_as<KEvent>(static_cast<uint32_t>(X(c, 0)));
     if (!e) return svc_ret(c, kInvalidHandle);
     e->state->signaled = true;
-    notify_waitable_changed(e->state.get());
+    notify_waitable_changed();
     svc_ret(c, kOk);
 }
 

@@ -17,6 +17,7 @@
 #
 # A variant is a list of environment variables, `NAME=value` separated by ';' (empty: the ini as it is). Every [section] key of the
 # runtime has one: NXRT_<SECTION>_<KEY> in capitals (runtime/docs/CONFIG.md, the "Variable" column); the environment wins over the ini.
+# An empty value is refused: the runtime counts an empty variable as not set.
 # `{run}` in a value becomes a text new to every run (variant, run number, time), e.g. NXRT_NVN_SPIRV_SALT={run} for a cold shader
 # compile in each run, as on a player's first start, without deleting any cache.
 param(
@@ -51,6 +52,14 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path   # the game runs in the run folder: a relative path would land there
 $runDir = Split-Path -Parent $Ini
 
+# Sets an environment variable, or removes it for $null. The old clear, [Environment]::SetEnvironmentVariable($n, $null), was seen to
+# leave a key only one side sets defined but empty for the other side's game (#265 A/B: pool_mirror_mb read as "", cap 0); removing it
+# through the Env: drive leaves nothing to inherit. The runtime now also counts an empty variable as not set.
+function Set-Env([string]$n, $v) {
+    if ($null -eq $v) { Remove-Item -LiteralPath ("Env:" + $n) -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable($n, [string]$v) }
+}
+
 function Parse-Vars([string]$spec) {
     $h = [ordered]@{}
     foreach ($part in ($spec -split ';')) {
@@ -58,7 +67,10 @@ function Parse-Vars([string]$spec) {
         if (-not $p) { continue }
         $i = $p.IndexOf('=')
         if ($i -lt 1) { throw "not NAME=value: '$p'" }
-        $h[$p.Substring(0, $i).Trim()] = $p.Substring($i + 1).Trim()
+        $val = $p.Substring($i + 1).Trim()
+        # the runtime counts an empty variable as not set (the ini value is used), so NAME= would run that side unchanged
+        if (-not $val) { throw "empty value in '$p': the game would use the ini's value; give the value itself (e.g. 0 or off)" }
+        $h[$p.Substring(0, $i).Trim()] = $val
     }
     return $h
 }
@@ -87,7 +99,7 @@ function Run-One([int]$v, [string]$label) {
         $saved[$n] = [Environment]::GetEnvironmentVariable($n)
     }
     try {
-        foreach ($n in $allNames) { [Environment]::SetEnvironmentVariable($n, $null) }
+        foreach ($n in $allNames) { Set-Env $n $null }
         $tag = "{0}-{1}" -f $label, (Get-Date -Format "HHmmssfff")
         foreach ($kv in $vars[$v].GetEnumerator()) { [Environment]::SetEnvironmentVariable($kv.Key, $kv.Value.Replace("{run}", $tag)) }
         [Environment]::SetEnvironmentVariable("NXRT_TEST_SCRIPT", $Route)
@@ -115,7 +127,7 @@ function Run-One([int]$v, [string]$label) {
         if (-not (Test-Path $log)) { Write-Warning "no log at $log"; return $null }
         return $log
     } finally {
-        foreach ($kv in $saved.GetEnumerator()) { [Environment]::SetEnvironmentVariable($kv.Key, $kv.Value) }
+        foreach ($kv in $saved.GetEnumerator()) { Set-Env $kv.Key $kv.Value }
     }
 }
 

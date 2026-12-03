@@ -53,9 +53,6 @@ struct KObject {
     virtual ObjType type() const { return ObjType::Unknown; }
     virtual bool signaled() const { return false; }        // for WaitSynchronization
     virtual void consume() {}                              // called on the object WaitSynchronization returned
-    // What notify_waitable_changed(key) names when this object's signaled state changes ([kernel] per_object_wakes): the object itself,
-    // or the state its handles share (KEvent).
-    virtual const void* wait_key() const { return this; }
 };
 
 struct EventState {
@@ -66,7 +63,6 @@ struct KEvent : KObject {                                  // readable and writa
     bool writable = false;
     ObjType type() const override { return ObjType::Event; }
     bool signaled() const override { return state->signaled; }
-    const void* wait_key() const override { return state.get(); }
 };
 
 struct KSharedMemory : KObject {
@@ -119,8 +115,6 @@ struct KThread : KObject {
     uint32_t wait_result = 0;
     uint64_t wait_mutex = 0, wait_key = 0, wait_addr = 0;
     uint32_t wait_tag = 0;
-    const void* const* sync_keys = nullptr;   // in WaitSynchronization: the wait_key() of each object it waits on
-    int sync_nkeys = 0;
     void* cv_storage[1] = {nullptr};    // CONDITION_VARIABLE is pointer sized: this thread's own wake-up (kernel_sync.cpp)
     std::weak_ptr<KThread> self;
     // [kernel] spin_threads / lock_spin_threads (kernel_sync.cpp): this thread spins on its wake flag before it sleeps / polls a held mutex
@@ -180,14 +174,6 @@ int sched_current_core();
 // background CPU load a woken thread waits a full scheduler quantum for its processor (debug 180, S10 measurements: 100 to 200 ms
 // stalls and half the frame rate with every core busy); a class above the background keeps the hand-overs immediate.
 void sched_set_process_priority(bool interactive);
-// [sched] high_qos (default false): Windows' power throttling (EcoQoS) is turned off for the whole process, so neither a laptop on battery
-// nor a hybrid CPU's scheduler runs the game's or the render thread at a lower clock or on the efficiency cores, and the process's timer
-// resolution request is kept while its window is hidden. Threads that set their own state (the background compile and texture threads in
-// efficiency mode, [nvn] compile_eco / [gfx] texture_eco) keep it. Called once by sched_set_process_priority.
-void sched_set_process_qos();
-// [sched] high_qos: a background worker's memory priority. `background` = low (Windows takes its pages off the standby list first under
-// memory pressure), false = normal again. Nothing without the switch.
-void sched_background_memory(bool background, void* thread = nullptr);   // thread: a HANDLE (null: the calling thread)
 void sched_apply(KThread& t);            // (re)applies affinity + priority of t to its host thread
 std::string sync_wait_report();          // the guest threads blocked in WaitForAddress / process-wide keys / mutex hand-overs, with the word each waits on (watchdog dump; never blocks)
 void yield_host();                       // the calling thread offers its processor to another ready thread (SwitchToThread), unless the starvation guard aged it
@@ -215,9 +201,9 @@ uint32_t wait_for_address(uint64_t addr, uint32_t arb_type, int32_t value, int64
 uint32_t signal_to_address(uint64_t addr, uint32_t signal_type, int32_t value, int32_t count);     // 0 signal, 1 +1 if equal, 2 modify by waiting
 uint32_t wait_synchronization(const uint32_t* handles, int32_t count, int64_t timeout_ns, int32_t* index_out);
 uint32_t cancel_synchronization(uint32_t thread_handle);
-// Wake threads blocked in wait_synchronization (call after changing an object's signaled state). key: that object's wait_key() (an
-// event's shared state); with [kernel] per_object_wakes only the threads waiting on it are woken. nullptr wakes every waiter.
-void notify_waitable_changed(const void* key = nullptr);
+// Wake every thread blocked in wait_synchronization (call after changing an object's signaled state); each re-checks what it waits on.
+// (Waking only the waiters of the changed object, [kernel] per_object_wakes, measured within 1% on a 13700K, 2026-11-20, and was removed.)
+void notify_waitable_changed();
 // A host function that one host thread runs while it is blocked in a kernel wait (WaitSynchronization, mutex, condition variable and address
 // waits, and SleepThread longer than 10 ms): its wait is cut into 10 ms slices and fn runs between them, without the kernel lock. The play layer gives the window's thread one,
 // so the window keeps working while the game waits on something the player must do (the software keyboard applet). fn null: off.

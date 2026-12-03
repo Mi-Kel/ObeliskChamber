@@ -129,17 +129,18 @@ Resolved resolve(const LogOptions& opt) {
     r.to_stderr = opt.to_stderr;
     r.stderr_all = opt.stderr_all;
     r.keep_previous = opt.keep_previous;
-    if (const char* e = std::getenv("NXRT_LOG")) {
+    if (const char* e = std::getenv("NXRT_LOG"); e && *e) {
         r.path = e;
     } else if (config_has("log", "path")) {
         r.path = config_get_str("log", "path");
     }
-    // [log] async / repeat_limit: read here, without g_mu (a config read can itself log)
-    if (const char* e = std::getenv("NXRT_LOG_ASYNC")) r.async = (e[0] != '0' && e[0] != 'f' && e[0] != 'F') ? 1 : 0;
+    // [log] async / repeat_limit: read here, without g_mu (a config read can itself log). An empty variable counts as not set, as in
+    // config.cpp's lookup.
+    if (const char* e = std::getenv("NXRT_LOG_ASYNC"); e && *e) r.async = (e[0] != '0' && e[0] != 'f' && e[0] != 'F') ? 1 : 0;
     else r.async = config_get_bool("log", "async", true) ? 1 : 0;
-    if (const char* e = std::getenv("NXRT_LOG_REPEAT_LIMIT")) r.repeat_limit = std::atoi(e);
+    if (const char* e = std::getenv("NXRT_LOG_REPEAT_LIMIT"); e && *e) r.repeat_limit = std::atoi(e);
     else r.repeat_limit = static_cast<int>(config_get_int("log", "repeat_limit", 30));
-    if (const char* e = std::getenv("NXRT_LOG_LEVEL")) {
+    if (const char* e = std::getenv("NXRT_LOG_LEVEL"); e && *e) {
         r.level = log_parse_level(e, r.level);
     } else if (config_has("log", "level")) {
         std::string lv = config_get_str("log", "level");
