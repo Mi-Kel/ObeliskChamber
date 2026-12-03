@@ -729,9 +729,14 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
         if (a < 0 && x[i] == hi) r.to[i] = hi + dl;    // mirrored bone: high local x
     }
     for (int i = 0; i < 4; ++i) wrv<float>(d + 8 * i, r.to[i]);
+    // tracked before the next read: an untracked edit would be taken as the game's own by the next setup and widened again
     auto free_it = std::find_if(F.regions.begin(), F.regions.end(), [](const Full::Region& e) { return e.att == 0; });
-    if (free_it != F.regions.end()) *free_it = r;
-    else if (F.regions.size() < 64) F.regions.push_back(r);
+    if (free_it != F.regions.end()) {
+        *free_it = r;
+    } else {
+        if (F.regions.size() >= 64) F.regions.erase(F.regions.begin());   // the oldest: its skeleton data is most likely freed
+        F.regions.push_back(r);
+    }
     if (F.logged_capture.fetch_add(1) < 6) {
         const float s = mem::is_mapped(w + 0x360, 4) ? rdv<float>(w + 0x360) : 0.0f;
         NXLOG_I(kTag, "portrait_full: talk capture 0x%llx: region 0x%llx %.1f units wide + %.1f on the left, texture about %d px wide at scale %.4f "
@@ -783,7 +788,8 @@ void full_try_wrap() {
 
 void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     Full& F = fl();
-    full_try_wrap();    const uint64_t pane = c->x[19];
+    full_try_wrap();
+    const uint64_t pane = c->x[19];
     if (!pane || !mem::is_mapped(pane, 0x100) || !pane_named(pane, "Face")) return;
     const float pw = rdv<float>(pane + kPaneSize), ph = rdv<float>(pane + kPaneSize + 4);
     const float wide_w = 580.0f + F.n;
@@ -804,7 +810,7 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     auto it = std::find_if(F.panes.begin(), F.panes.end(), [&](const Full::Pane& e) { return e.pane == pane; });
     if (it == F.panes.end()) {
         if (!want) return;
-        if (F.panes.size() >= 16) F.panes.erase(F.panes.begin());
+        if (F.panes.size() >= 64) F.panes.erase(F.panes.begin());   // the oldest; one talk layout is live at a time
         F.panes.push_back(Full::Pane{pane, {}, {}});
         it = F.panes.end() - 1;
     }
@@ -914,7 +920,9 @@ void portrait_install(uint64_t base) {
     if (mode == "auto" || mode == "on" || mode == "true" || mode == "yes" || mode == "1") {
         want = 1 << 20;   // capped at the margin below
     } else if (mode != "off" && mode != "false" && mode != "no" && mode != "0") {
-        want = std::atoi(mode.c_str());
+        char* end = nullptr;
+        const long v = std::strtol(mode.c_str(), &end, 10);
+        want = end && *end == 0 && v > 0 && v < (1 << 20) ? static_cast<int>(v) : 0;
         if (want <= 0) {
             NXLOG_W(kTag, "[fefw] portrait_full = %s is not known: auto", mode.c_str());
             want = 1 << 20;
