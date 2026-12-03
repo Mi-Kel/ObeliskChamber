@@ -350,8 +350,8 @@ NXTEST(journal_move_pending) {
     // the slot module copies the committed folder, then hands the pending changes over
     stdfs::copy(t.p / "save" / "001", t.p / "save" / "002", stdfs::copy_options::recursive);
     CHECK(put(v, "/002/Stale", "dropped"));                                      // pending under the target: dropped
-    CHECK_EQ(v.move_pending("/001", "/002"), 1);
-    CHECK(held->write(3, " global", 7) == 0);
+    CHECK_EQ(v.move_pending("/001", "/002"), 2);                                  // Global and the deletion of Gone
+    CHECK(held->write(3, " GLOBAL", 7) == 0);                                    // the open handle writes into the new place
     held->set_size(10);
     held.reset();
     CHECK(put(v, "/002/Auto", "new auto", false));
@@ -359,7 +359,7 @@ NXTEST(journal_move_pending) {
     CHECK(names_are(v, "/001", {"Auto", "Global", "Gone", "Route_A"}));
     CHECK(names_are(v, "/002", {"Auto", "Global", "Route_A"}));
     CHECK(v.commit() == 0);
-    CHECK_EQ(read_all(v, "/002/Global"), std::string("new global"));
+    CHECK_EQ(read_all(v, "/002/Global"), std::string("new GLOBAL"));
     CHECK_EQ(read_all(v, "/002/Auto"), std::string("new auto"));
     CHECK_EQ(read_all(v, "/002/Route_A"), std::string("route a"));
     CHECK_EQ(read_all(v, "/001/Global"), std::string("old global"));

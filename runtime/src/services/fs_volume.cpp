@@ -613,10 +613,38 @@ int Volume::move_pending(const std::string& from, const std::string& to) {
     Impl& s = *p_;
     std::lock_guard<std::mutex> lk(s.mu);
     std::error_code ec;
+    const stdfs::path wf = s.wpath(from), wt = s.wpath(to);
     // `to` starts from its committed state
-    stdfs::remove_all(s.wpath(to), ec);
+    stdfs::remove_all(wt, ec);
     for (auto it = s.tomb.begin(); it != s.tomb.end();) it = inside(*it, to) ? s.tomb.erase(it) : std::next(it);
+    // Files written below `from`, one by one: a file the game still holds open can be renamed (open_host shares delete) and its handle
+    // keeps writing into the new place; the folder holding it cannot be renamed. All or nothing: a rename that fails puts the ones done
+    // back, so on -1 every change is still pending under `from`.
+    std::vector<stdfs::path> files, dirs;
+    if (stdfs::exists(wf, ec)) {
+        for (stdfs::recursive_directory_iterator it(wf, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code e2;
+            (it->is_directory(e2) ? dirs : files).push_back(stdfs::relative(it->path(), wf, e2));
+        }
+        if (ec) return -1;
+    }
+    stdfs::create_directories(wt, ec);
+    for (const stdfs::path& d : dirs) stdfs::create_directories(wt / d, ec);
+    for (size_t i = 0; i < files.size(); ++i) {
+        std::error_code e2;
+        stdfs::rename(wf / files[i], wt / files[i], e2);
+        if (e2) {
+            NXLOG_E("fs", "moving the pending %s/%s to %s failed: %s", from.c_str(), to_u8(files[i]).c_str(), to.c_str(), e2.message().c_str());
+            for (size_t j = 0; j < i; ++j) {
+                std::error_code e3;
+                stdfs::rename(wt / files[j], wf / files[j], e3);
+            }
+            stdfs::remove_all(wt, ec);
+            return -1;
+        }
+    }
     // deletions below `from` become deletions below `to`
+    int n = static_cast<int>(files.size());
     std::vector<std::string> moved_tombs;
     for (auto it = s.tomb.begin(); it != s.tomb.end();) {
         if (inside(*it, from)) {
@@ -628,34 +656,8 @@ int Volume::move_pending(const std::string& from, const std::string& to) {
     }
     for (const std::string& t : moved_tombs)
         if (s.committed_visible(t)) s.tomb.insert(t);
-    // files written below `from`, one by one: a file the game still holds open can be renamed (open_host shares delete), the folder
-    // holding it cannot
-    const stdfs::path wf = s.wpath(from), wt = s.wpath(to);
-    int n = 0;
-    if (!stdfs::exists(wf, ec)) return 0;
-    std::vector<stdfs::path> files, dirs;
-    for (stdfs::recursive_directory_iterator it(wf, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code e2;
-        (it->is_directory(e2) ? dirs : files).push_back(stdfs::relative(it->path(), wf, e2));
-    }
-    if (ec) return -1;
-    stdfs::create_directories(wt, ec);
-    for (const stdfs::path& d : dirs) stdfs::create_directories(wt / d, ec);
-    for (const stdfs::path& f : files) {
-        std::error_code e2;
-        stdfs::rename(wf / f, wt / f, e2);
-        if (e2) {   // fall back to a copy; the original then goes when `from`'s work folder is dropped below
-            e2.clear();
-            stdfs::copy_file(wf / f, wt / f, stdfs::copy_options::overwrite_existing, e2);
-            if (e2) {
-                NXLOG_E("fs", "moving the pending %s/%s to %s failed: %s", from.c_str(), to_u8(f).c_str(), to.c_str(), e2.message().c_str());
-                return -1;
-            }
-        }
-        n++;
-    }
-    stdfs::remove_all(wf, ec);   // `from` reads its committed state again
-    if (stdfs::exists(wf, ec)) NXLOG_W("fs", "pending changes below %s were copied to %s but some stay (a file held open)", from.c_str(), to.c_str());
+    n += static_cast<int>(moved_tombs.size());
+    stdfs::remove_all(wf, ec);   // only folders are left: `from` reads its committed state again
     return n;
 }
 
@@ -714,7 +716,7 @@ uint32_t Volume::commit() {
     s.tomb.clear();
     stdfs::remove_all(s.work, ec);
     stdfs::create_directories(s.work, ec);
-    NXLOG_D("fs", "commit %s: %d changes", to_u8(s.root).c_str(), changes);
+    NXLOG_I("fs", "commit %s: %d changes", to_u8(s.root).c_str(), changes);
     return 0;
 }
 

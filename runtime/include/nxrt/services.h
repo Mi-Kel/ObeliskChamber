@@ -161,7 +161,8 @@ using SavePathHook = void (*)(const std::string& host_root, std::string* path, b
 void set_save_path_hook(SavePathHook hook);
 // For a save path hook: the account save in `host_root` (the folder the hook was given) hands its uncommitted changes below `from`
 // ("/001") to `to` ("/002"), so the game's next commit applies them there and `from` keeps its last committed state (fs::Volume::
-// move_pending). Returns the number of files moved, 0 when nothing was pending or the save is not mounted, -1 on failure.
+// move_pending). Returns the number of changes moved, 0 when nothing was pending or the save is not mounted, -1 on failure (nothing
+// moved).
 int save_move_pending(const std::string& host_root, const std::string& from, const std::string& to);
 
 }  // namespace nxrt::services

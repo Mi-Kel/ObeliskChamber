@@ -293,9 +293,13 @@ void apply_pending() {
     // brought us here) is still pending in the save's journal under the slot left: it moves with the save, so the new slot gets the
     // game's new files and the slot left keeps its own save as it was (#292). Without this the commit would land the new Global in the
     // slot left, beside its older Auto / Chapter_* / Route_* files, and the new slot would keep the old one.
+    // (A Global the game already committed is in the copy, and in the slot left: see [fefw] save_log and the fs commit lines.)
     const int moved = services::save_move_pending(g_root, "/" + g_active, "/" + target);
-    if (moved < 0) NXLOG_W(kTag, "Save: the game's pending writes could not all move from slot %s to %s", g_active.c_str(), target.c_str());
-    NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending file(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
+    if (moved < 0) {   // nothing moved: the save stays whole in the slot in use (slot `target` holds a copy of its last commit)
+        NXLOG_W(kTag, "Save: the game's pending writes cannot move from slot %s to %s: this save stays in %s", g_active.c_str(), target.c_str(), g_active.c_str());
+        return;
+    }
+    NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending change(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
     set_active(target);
 }
 
