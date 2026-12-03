@@ -6,7 +6,7 @@ Rules:
 
 - Section and key names are case-insensitive.
 - Ini syntax: `[section]` lines, then `key = value`. A `;` or `#` that follows whitespace starts a comment. A quoted value is taken verbatim.
-- The environment variable for a key is `NXRT_` plus the upper-case section, an underscore, and the upper-case key, with every non-alphanumeric character replaced by `_`. Example: `[diag] watchdog_seconds` is `NXRT_DIAG_WATCHDOG_SECONDS`.
+- The environment variable for a key is `NXRT_` plus the upper-case section, an underscore, and the upper-case key, with every non-alphanumeric character replaced by `_`. Example: `[diag] watchdog_seconds` is `NXRT_DIAG_WATCHDOG_SECONDS`. An environment variable that is defined but empty counts as not set (the ini value or the default is used); to make a text key empty, set it to empty in the ini.
 - Integers accept decimal and `0x` hex. Booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`. Doubles must parse completely. Text that does not parse keeps the default.
 - About 20 s after the first frame, the log gets a warning (`config:`) for every ini line that has no effect: a key in the wrong section (the warning names the section where the game reads it) or a key that is not known (misspelt). Known keys are the ones the code reads by name plus the rows of this table (`cmake/config_keys.cmake` lists them at build time), so a known key that is read only in some modes or scenes is not warned about. A key the code reads through a variable has to be listed here to count as known.
 
@@ -457,7 +457,7 @@ Rules:
 | `fs` | `exefs` | the build's `FEFW_EXEFS_DEFAULT` | `NXRT_FS_EXEFS` | `game-build/fefw/src/fefw_main.cpp` | ObeliskChamber.exe: the ExeFS folder the six NSOs are mapped from (`--exefs` sets it too). |
 | `fs` | `main` | the build's `FEFW_MAIN_DEFAULT` | `NXRT_FS_MAIN` | `game-build/fefw/src/fefw_main.cpp` | ObeliskChamber.exe: main as an uncompressed NSO (the console's main is ZBIC-compressed, which the NSO loader cannot read; ObeliskChamber.exe refuses it). Empty: `<exefs>\main`. `--main` sets it too. |
 | `album` | `dir` | `album` | `NXRT_ALBUM_DIR` | `src/services/album.cpp` | Folder the game's photos (caps:su SaveScreenShotEx0/1/2) are written to, one PNG per photo named by the local date and time (`YYYY-MM-DD_HH-MM-SS-mmm.png`). A relative path is taken from the exe's folder. Created when the first photo is saved. |
-| `fatal` | `report_path` | unset (`<exe path without extension>_fatal.txt`) | `NXRT_FATAL_REPORT_PATH` | `src/services/logfault.cpp` | Fatal-error report file. Once the key is set, even to empty, its value is used. Empty: no file is written. |
+| `fatal` | `report_path` | unset (`<exe path without extension>_fatal.txt`) | `NXRT_FATAL_REPORT_PATH` | `src/services/logfault.cpp` | Fatal-error report file. Once the key is set in the ini, even to empty, its value is used. Empty (in the ini): no file is written. An empty `NXRT_FATAL_REPORT_PATH` counts as not set, like every empty variable. |
 | `fatal` | `terminate` | `true` | `NXRT_FATAL_TERMINATE` | `src/services/logfault.cpp` | `true` ends the process with exit code 5 after a fatal report. `false` returns. |
 | `net` | `offline` | `true` | `NXRT_NET_OFFLINE` | `src/services/network.cpp` | `true`: no connection, no friends and no BCAT data (the start-up log line says so). |
 | `pl` | `font_dir` | empty | `NXRT_PL_FONT_DIR` | `src/services/pl.cpp` | Folder searched first for `DejaVuSans.ttf` and the shared font dumps. Empty: the search goes on to `fonts\` next to the exe, then `assets\fonts\` under the working directory, then the exe's folder. |
@@ -834,7 +834,7 @@ mods = mods
 dir = game/dlc
 
 [fatal]
-; report_path is not listed: once set, even empty, it replaces the default report file.
+; report_path is not listed: once set in the ini, even empty, it replaces the default report file.
 terminate = true
 
 [net]
