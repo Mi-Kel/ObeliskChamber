@@ -1200,7 +1200,7 @@ uint64_t find_no_first() {
     return 0;
 }
 
-// slot 114, minus: the game's "reset the options?" prompt, whose Yes resets ours. Nothing on a pick list.
+// slot 114, minus: the game's "reset the options?" prompt, whose Yes resets ours. On a pick list: the list's own minus (OptList::minus).
 void menu_minus(::Ctx* c) {
     const uint64_t menu = c->x[0];
     if (is_list_menu(menu)) {      // a pick list: minus goes to the row under the cursor (the save list's note)

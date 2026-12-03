@@ -520,6 +520,10 @@ void newgame_acall(::Ctx* c) {
         g_pending = kPendNone;
         g_load_slot.clear();
         const std::string target = g_root.empty() ? g_active : next_free();
+        if (!g_root.empty() && !has_save(target)) {      // a note left by a deleted save is not this game's
+            std::error_code ec;
+            stdfs::remove(dir_of(target) / kNoteFile, ec);
+        }
         if (target != g_active) {
             const stdfs::path src = dir_of(g_active), dst = dir_of(target);
             std::error_code ec;
@@ -534,7 +538,6 @@ void newgame_acall(::Ctx* c) {
                     if (ec) NXLOG_W(kTag, "New Game: slot %s keeps an earlier Global (%s)", target.c_str(), ec.message().c_str());
                     else NXLOG_I(kTag, "New Game: slot %s held an earlier Global, renamed Global.old", target.c_str());
                 }
-                if (!has_save(target)) stdfs::remove(dst / kNoteFile, ec);   // a note left by a deleted save is not this game's
                 if (has_save(g_active)) g_before_new = g_active;
                 set_active(target);
                 NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
@@ -591,9 +594,16 @@ int row_page(int i) { return is_load_row(i) ? 1 : 0; }
 
 // Notes (#277): minus on a row with a save opens the on-screen keyboard; the text is kept in the slot's folder (Note.txt, UTF-8, one line),
 // so it goes with the save when it is saved to another slot, and it can be edited in a text editor too. The row's label shows it. Empty
-// text removes it. The game never opens the file.
-constexpr size_t kNoteMax = 32;                 // characters
+// text removes it. The game's own files are fixed names, so it is not expected to open it (a listing of its folder would show it).
+constexpr size_t kNoteMax = 24;                 // characters
 std::atomic<bool> g_note_asking{false};         // one keyboard question at a time
+// `s` cut to at most `max` bytes without splitting a UTF-8 sequence.
+std::string utf8_cut(const std::string& s, size_t max) {
+    if (s.size() <= max) return s;
+    size_t n = max;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;   // s[n] is the first byte left out: back to a lead byte
+    return s.substr(0, n);
+}
 std::string read_note(const std::string& slot) {
     std::ifstream in(dir_of(slot) / kNoteFile, std::ios::binary);
     std::string line;
@@ -604,10 +614,7 @@ std::string read_note(const std::string& slot) {
         line.erase(0, 3);                       // a BOM from Notepad
     for (char& ch : line)
         if (static_cast<unsigned char>(ch) < 0x20) ch = ' ';
-    if (line.size() > 96) line.resize(96);
-    while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0x80) line.pop_back();   // no cut UTF-8 sequence
-    if (!line.empty() && static_cast<unsigned char>(line.back()) >= 0xC0) line.pop_back();
-    return line;
+    return utf8_cut(line, 96);
 }
 void write_note(const std::string& slot, const std::string& text) {
     std::error_code ec;
@@ -643,6 +650,7 @@ void row_minus(::Ctx*, int i) {
     }
     if (g_note_asking.exchange(true)) return;
     services::swkbdui::Request r;
+    r.title = services::profile().name;
     r.header = "Note for slot " + slot;
     r.sub = "Shown beside the slot in the save list. Leave it empty to remove it.";
     r.ok_text = "OK";
@@ -676,7 +684,12 @@ void row_label(int i, char* out, size_t n) {
         if (saved) note = read_note(slot);
     }
     if (!saved) std::snprintf(out, n, "New Slot");
-    else std::snprintf(out, n, "Slot %s%s%s%s", slot.c_str(), note.empty() ? "" : ": ", note.c_str(), slot == g_row_active ? " (in use)" : "");
+    else {
+        const char* in_use = slot == g_row_active ? " (in use)" : "";
+        const size_t room = n > 24 ? n - 24 : 0;     // "Slot NNN: " and " (in use)" always fit
+        if (note.size() > room) note = utf8_cut(note, room > 3 ? room - 3 : 0) + "...";
+        std::snprintf(out, n, "Slot %s%s%s%s", slot.c_str(), note.empty() ? "" : ": ", note.c_str(), in_use);
+    }
 }
 void row_value(int i, char* out, size_t n) {
     const std::string slot = row_slot(i);
