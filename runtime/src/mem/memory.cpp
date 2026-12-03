@@ -528,9 +528,33 @@ uint64_t alloc_kernel(uint64_t size, uint64_t align) {
     return a;
 }
 
+// Kernel-region blocks that stay committed read-write for the life of the process (fefw_hle.cpp's small-allocation slots, through
+// nx_small_chunk): is_mapped answers them from this table instead of VirtualQuery. A mod that checks pointers with is_mapped (Appearance
+// Studio, through the mod API) made a syscall for every small allocation it looked at, and stalled the main thread 170-410 ms about once a
+// second (desktop, Dec 3 2026). One bit per 64 KiB.
+namespace {
+constexpr uint64_t kPinnedGran = 64ull << 10;
+std::atomic<uint64_t> g_kernel_pinned[kKernelSize / kPinnedGran / 64];
+
+bool kernel_pinned(uint64_t start, uint64_t end) {
+    if (start < kKernelBase || end > kKernelBase + kKernelSize || start >= end) return false;
+    for (uint64_t g = (start - kKernelBase) / kPinnedGran, g1 = (end - 1 - kKernelBase) / kPinnedGran; g <= g1; ++g)
+        if (!(g_kernel_pinned[g / 64].load(std::memory_order_acquire) >> (g % 64) & 1)) return false;
+    return true;
+}
+
+}  // namespace
+
+void kernel_mark_pinned(uint64_t addr, uint64_t size) {
+    if (addr < kKernelBase || size == 0 || addr + size > kKernelBase + kKernelSize || (addr | size) % kPinnedGran) return;
+    for (uint64_t g = (addr - kKernelBase) / kPinnedGran, g1 = (addr + size - kKernelBase) / kPinnedGran; g < g1; ++g)
+        g_kernel_pinned[g / 64].fetch_or(1ull << (g % 64), std::memory_order_release);
+}
+
 bool is_mapped(uint64_t addr, uint64_t size) {
     uint64_t start = 0, end = 0;
     if (!page_span(addr, size, &start, &end)) return false;
+    if (kernel_pinned(start, end)) return true;
     {
         std::lock_guard hk(g_heap_mu);
         if (in_heap_view(start, end)) {
