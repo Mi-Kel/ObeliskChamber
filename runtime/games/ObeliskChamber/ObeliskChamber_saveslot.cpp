@@ -34,9 +34,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <initializer_list>
 #include <mutex>
 #include <fstream>
@@ -45,6 +47,9 @@
 #include <vector>
 
 #include "ObeliskChamber_game.h"
+
+#include <zstd.h>
+
 #include "nxrt/abi.h"
 #include "nxrt/config.h"
 #include "nxrt/dispatch.h"
@@ -243,17 +248,136 @@ SaveInfo read_info(const stdfs::path& file) {
     v.ok = v.minutes < 60 && v.seconds < 60 && v.month >= 1 && v.month <= 12 && v.day >= 1 && v.day <= 31 && v.hour < 24 && v.minute < 60;
     return v;
 }
-// The route's name as the game shows it, from the short name in the save's file names ("Kai" in Chapter_Kai_1_6). A short name not in the
-// table is shown as it is. Eshmel's is the default name: the save files are named before the player picks one.
-const char* route_name(const std::string& who) {
-    static const struct { const char* file; const char* shown; } kNames[] = {
-        {"Kai", "Cai"}, {"Diet", "Dietrich"}, {"Ism", "Eshmel"},
-    };
-    for (const auto& n : kNames)
-        if (who == n.file) return n.shown;
-    return who.c_str();
+// ---- the routes' names ---------------------------------------------------------------------------------------------------------------------
+// The save's files name a route by a short code ("Chapter_Dit_1_4"); the game's name for its lord is the message MPID_<name> of
+// Msg/<language>/Person.msbt.zst (MsgStdBn), read from the RomFS the game sees, so it follows the game's language and no text of the
+// game is kept here. A code with no known label, or a file that does not read, keeps the code.
+struct RouteLabel {
+    const char* code;
+    const char* label;
+};
+constexpr RouteLabel kRouteLabels[] = {{"Ism", "MPID_Ishmal"},   {"Kai", "MPID_Kai"},    {"Dit", "MPID_Ditlih"},
+                                       {"Led", "MPID_Leda"},     {"Seo", "MPID_Seodola"}, {"Anh", "MPID_Anhatolyah"},
+                                       {"Bel", "MPID_Beltran"},  {"Orh", "MPID_Orhel"},  {"Tal", "MPID_Talimun"}};
+// The game's message folder for the console language ([system] language).
+const char* msg_folder() {
+    using L = services::Language;
+    switch (services::profile().language) {
+        case L::Japanese: return "JPja";
+        case L::French: return "EUfr";
+        case L::German: return "EUde";
+        case L::Italian: return "EUit";
+        case L::Spanish: return "EUes";
+        case L::Chinese: case L::SimplifiedChinese: return "CNzh";
+        case L::Korean: return "KRko";
+        case L::Taiwanese: case L::TraditionalChinese: return "TWzh";
+        case L::BritishEnglish: return "EUen";
+        case L::CanadianFrench: return "USfr";
+        case L::LatinAmericanSpanish: return "USes";
+        default: return "USen";
+    }
 }
-// "Cai 1-6": the route's name is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"); without one, "Ch. 1-6".
+void put_utf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80) out += static_cast<char>(cp);
+    else if (cp < 0x800) out += static_cast<char>(0xC0 | cp >> 6), out += static_cast<char>(0x80 | (cp & 0x3F));
+    else if (cp < 0x10000) out += static_cast<char>(0xE0 | cp >> 12), out += static_cast<char>(0x80 | (cp >> 6 & 0x3F)), out += static_cast<char>(0x80 | (cp & 0x3F));
+    else out += static_cast<char>(0xF0 | cp >> 18), out += static_cast<char>(0x80 | (cp >> 12 & 0x3F)), out += static_cast<char>(0x80 | (cp >> 6 & 0x3F)),
+         out += static_cast<char>(0x80 | (cp & 0x3F));
+}
+// The messages of an MsgStdBn file whose labels are wanted, as UTF-8 with the control tags left out. Empty on anything unexpected.
+std::map<std::string, std::string> msbt_texts(const std::vector<uint8_t>& b, const std::vector<std::string>& wanted) {
+    std::map<std::string, std::string> out;
+    if (b.size() < 0x20 || std::memcmp(b.data(), "MsgStdBn", 8) != 0) return out;
+    const bool be = b[8] == 0xFE && b[9] == 0xFF;
+    const int enc = b[0xC];   // 0 UTF-8, 1 UTF-16
+    auto u16 = [&](size_t at) -> uint32_t { return at + 2 > b.size() ? 0 : be ? (b[at] << 8 | b[at + 1]) : (b[at + 1] << 8 | b[at]); };
+    auto u32 = [&](size_t at) -> uint32_t {
+        return at + 4 > b.size() ? 0 : be ? (uint32_t(b[at]) << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at + 3])
+                                         : (uint32_t(b[at + 3]) << 24 | b[at + 2] << 16 | b[at + 1] << 8 | b[at]);
+    };
+    size_t lbl = 0, txt = 0, lbl_n = 0, txt_n = 0;
+    size_t at = 0x20;
+    for (uint32_t i = 0, n = u16(0xE); i < n && at + 0x10 <= b.size(); ++i) {
+        const uint32_t size = u32(at + 4);
+        if (std::memcmp(&b[at], "LBL1", 4) == 0) lbl = at + 0x10, lbl_n = size;
+        if (std::memcmp(&b[at], "TXT2", 4) == 0) txt = at + 0x10, txt_n = size;
+        at = (at + 0x10 + size + 15) & ~size_t{15};
+    }
+    if (!lbl || !txt || lbl + lbl_n > b.size() || txt + txt_n > b.size()) return out;
+    const uint32_t groups = u32(lbl), msgs = u32(txt);
+    for (uint32_t g = 0; g < groups && g < 4096; ++g) {
+        uint32_t count = u32(lbl + 4 + 8 * g), p = u32(lbl + 8 + 8 * g);
+        for (uint32_t k = 0; k < count && lbl + p < lbl + lbl_n; ++k) {
+            const size_t len = b[lbl + p];
+            if (lbl + p + 1 + len + 4 > lbl + lbl_n) break;
+            const std::string name(reinterpret_cast<const char*>(&b[lbl + p + 1]), len);
+            const uint32_t idx = u32(lbl + p + 1 + len);
+            p += static_cast<uint32_t>(1 + len + 4);
+            if (idx >= msgs || std::find(wanted.begin(), wanted.end(), name) == wanted.end()) continue;
+            const size_t from = txt + u32(txt + 4 + 4 * idx), to = idx + 1 < msgs ? txt + u32(txt + 8 + 4 * idx) : txt + txt_n;
+            if (from > to || to > txt + txt_n) continue;
+            std::string text;
+            if (enc == 1) {
+                for (size_t q = from; q + 1 < to;) {
+                    uint32_t ch = u16(q);
+                    q += 2;
+                    if (ch == 0) break;
+                    if (ch == 0x0E) {          // a tag: group, type, parameter size, parameters
+                        const uint32_t psize = u16(q + 4);
+                        q += 6 + psize;
+                        continue;
+                    }
+                    if (ch == 0x0F) {          // a tag's end: group, type
+                        q += 4;
+                        continue;
+                    }
+                    if (ch >= 0xD800 && ch < 0xE000) {     // a surrogate: a pair makes one character, anything else is dropped
+                        const uint32_t lo = q + 1 < to ? u16(q) : 0;
+                        if (ch >= 0xDC00 || lo < 0xDC00 || lo >= 0xE000) continue;
+                        ch = 0x10000 + ((ch - 0xD800) << 10) + (lo - 0xDC00), q += 2;
+                    }
+                    put_utf8(text, ch);
+                }
+            } else if (enc == 0) {
+                for (size_t q = from; q < to && b[q] != 0; ++q) text += static_cast<char>(b[q]);
+            }
+            if (!text.empty()) out[name] = text;
+        }
+    }
+    return out;
+}
+// The route code's name in the game's language (the message of its label); the code itself when there is none. Any thread (it locks itself).
+std::string route_name(const std::string& code) {
+    static std::mutex mu;
+    static bool loaded = false;
+    static std::map<std::string, std::string> names;   // code -> name
+    std::lock_guard<std::mutex> lk(mu);
+    if (!loaded) {
+        loaded = true;
+        std::vector<std::string> wanted;
+        for (const RouteLabel& r : kRouteLabels) wanted.push_back(r.label);
+        std::map<std::string, std::string> texts;
+        for (const char* folder : {msg_folder(), "USen"}) {
+            std::vector<uint8_t> z;
+            if (!services::read_romfs_file(std::string("/Msg/") + folder + "/Person.msbt.zst", z, 16ull << 20)) continue;
+            const unsigned long long n = ZSTD_getFrameContentSize(z.data(), z.size());
+            if (n == ZSTD_CONTENTSIZE_ERROR || n == ZSTD_CONTENTSIZE_UNKNOWN || n > (16ull << 20)) continue;
+            std::vector<uint8_t> raw(static_cast<size_t>(n));
+            if (ZSTD_isError(ZSTD_decompress(raw.data(), raw.size(), z.data(), z.size()))) continue;
+            texts = msbt_texts(raw, wanted);
+            if (!texts.empty()) break;
+        }
+        for (const RouteLabel& r : kRouteLabels)
+            if (auto it = texts.find(r.label); it != texts.end()) names[r.code] = clean_note(it->second);
+        NXLOG_I(kTag, "route names from the game's Person messages (%s): %zu of %zu", msg_folder(), names.size(), std::size(kRouteLabels));
+    }
+    for (const auto& [k, v] : names)
+        if (k.size() == code.size() && std::equal(k.begin(), k.end(), code.begin(), [](char a, char c) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(c)); })) return v;
+    return code;
+}
+
+// "<name> 1-6": the route is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"), named as the game names it;
+// without such a file, "Ch. 1-6".
 std::string chapter_name(const std::string& slot, const SaveInfo& v) {
     char want[24], buf[64];
     std::snprintf(want, sizeof want, "_%d_%d", v.part, v.chapter);
@@ -264,7 +388,7 @@ std::string chapter_name(const std::string& slot, const SaveInfo& v) {
             continue;
         const std::string who = name.substr(8, name.size() - 8 - std::strlen(want));
         if (who.empty() || who.find('_') != std::string::npos) continue;
-        std::snprintf(buf, sizeof buf, "%.20s %d-%d", route_name(who), v.part, v.chapter);
+        std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(route_name(who), 24).c_str(), v.part, v.chapter);
         return buf;
     }
     std::snprintf(buf, sizeof buf, "Ch. %d-%d", v.part, v.chapter);
@@ -299,8 +423,8 @@ std::string describe_by_files(const std::string& slot) {
         char who[24] = {};
         int a = 0, b = 0;
         if (std::sscanf(name.c_str(), "Chapter_%23[A-Za-z]_%d_%d", who, &a, &b) == 3) {
-            char buf[48];
-            std::snprintf(buf, sizeof buf, "%s %d-%d", route_name(who), a, b);
+            char buf[64];
+            std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(route_name(who), 24).c_str(), a, b);
             chapter = buf;
         } else chapter = name.substr(8);
     }
