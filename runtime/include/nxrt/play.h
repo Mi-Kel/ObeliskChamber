@@ -51,6 +51,10 @@ struct StartOptions {
 };
 bool start(const StartOptions& opt);        // after nxrt::init, the renderer and the NVN back end; installs the hid input source and the hooks
 void stop();                                // saves changed settings, removes the hooks and the input source
+// [boot] gpu_thread: start() ran without a device and renderer (they were still being made on their own thread). This adds the graphics
+// part start() skipped (the screenshot provider, the frame limiter hook, the present mode, the F1 overlay, the on-screen keyboard prompt).
+// Call it on the thread that called start(), before the game's first frame. False: not started, already attached, or the wrong thread.
+bool attach_graphics(const StartOptions& opt);
 
 // Counters for the tests and the log.
 struct Stats {

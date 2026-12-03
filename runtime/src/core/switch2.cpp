@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "nxrt/abi.h"
+#include "nxrt/boot_gpu.h"
 #include "nxrt/config.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/extras.h"
@@ -211,13 +212,21 @@ void vi_query_hdr_paper_white(::Ctx* c) {
 
 }  // namespace
 
+// [boot] gpu_thread: the HLEs that read what the graphics device, the swapchain or the HDR output decide wait until they are made
+// (nxrt/boot_gpu.h; a no-op when the switch is off).
+template <HleFn F>
+void after_gpu(::Ctx* c) {
+    boot_gpu_wait();
+    F(c);
+}
+
 void install_switch2_hle() {
     if (game::info().platform != game::Platform::Switch2) return;
     struct { const char* name; HleFn fn; } const items[] = {
-        {"_ZN2nv18InitializeGraphicsEPvm", initialize_graphics},
-        {"_ZN2nv18InitializeGraphicsEv", initialize_graphics},
-        {"_ZN2nv26InitializeGraphicsDevtoolsEPvm", initialize_graphics},
-        {"_ZN2nv21GetGraphicsMemoryInfoEPNS_10MemoryInfoE", nv_get_graphics_memory_info},
+        {"_ZN2nv18InitializeGraphicsEPvm", after_gpu<initialize_graphics>},
+        {"_ZN2nv18InitializeGraphicsEv", after_gpu<initialize_graphics>},
+        {"_ZN2nv26InitializeGraphicsDevtoolsEPvm", after_gpu<initialize_graphics>},
+        {"_ZN2nv21GetGraphicsMemoryInfoEPNS_10MemoryInfoE", after_gpu<nv_get_graphics_memory_info>},
         // nn::codec::video (hardware video decode) opens its IPC session through nn::gsv::GetUserSession(), the GraphicsSupervisor of the
         // skipped GPU boot, and locks a null session object. Mario Kart World only calls Initialize/Finalize (void) from its movie player.
         {"_ZN2nn5codec5video10InitializeEv", vi_ok},
@@ -236,10 +245,10 @@ void install_switch2_hle() {
         {"_ZN2nn2vi12DestroyLayerEPNS0_5LayerE", vi_ok},
         {"_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE", vi_get_native_window},
         {"_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb", vi_ok},
-        {"_ZN2nn2vi31QueryDisplayBufferMaxResolutionEPNS0_19BufferMaxResolutionEPKNS0_7DisplayE", vi_query_buffer_max_resolution},
-        {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_get_display_vsync_event},
-        {"_ZN2nn2vi52SetLayerNextHdrExtendedContentLuminanceRangeMetadataEPNS0_5LayerEtt", vi_layer_extended_luminance},
-        {"_ZN2nn2vi52SetLayerNextHdrStandardContentLuminanceRangeMetadataEPNS0_5LayerEtt", vi_layer_standard_luminance},
+        {"_ZN2nn2vi31QueryDisplayBufferMaxResolutionEPNS0_19BufferMaxResolutionEPKNS0_7DisplayE", after_gpu<vi_query_buffer_max_resolution>},
+        {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", after_gpu<vi_get_display_vsync_event>},
+        {"_ZN2nn2vi52SetLayerNextHdrExtendedContentLuminanceRangeMetadataEPNS0_5LayerEtt", after_gpu<vi_layer_extended_luminance>},
+        {"_ZN2nn2vi52SetLayerNextHdrStandardContentLuminanceRangeMetadataEPNS0_5LayerEtt", after_gpu<vi_layer_standard_luminance>},
         // Fortune's Weave: the gamut half of the same HDR metadata; the SDK's own one reaches the skipped GPU driver through nvnBootstrapLoader
         {"_ZN2nn2vi35SetLayerNextHdrContentGamutMetadataEPNS0_5LayerENS0_15HdrContentGamutE", vi_ok},
     };
@@ -249,10 +258,10 @@ void install_switch2_hle() {
     }
     if (game::info().vi_hdr_status_sdr) {
         const char* sym = "_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE";
-        hle_register(sym, vi_query_hdr_status_sdr);
+        hle_register(sym, after_gpu<vi_query_hdr_status_sdr>);
         module_override_symbol(sym);
         const char* pw = "_ZN2nn2vi25QueryDisplayHdrPaperWhiteEPtPKNS0_7DisplayE";
-        hle_register(pw, vi_query_hdr_paper_white);
+        hle_register(pw, after_gpu<vi_query_hdr_paper_white>);
         module_override_symbol(pw);
     }
     if (!media::video_codec_enabled() && !media::movie_decoder_enabled()) {

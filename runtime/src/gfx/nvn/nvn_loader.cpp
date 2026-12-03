@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "nxrt/boot_gpu.h"
 #include "nxrt/config.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/log.h"
@@ -108,6 +109,7 @@ void stub_handler(::Ctx* c) {
 
 // void* nvnBootstrapLoader(const char* name)
 void bootstrap_loader(::Ctx* c) {
+    boot_gpu_wait();   // [boot] gpu_thread: the NVN back end is made on its own thread; the game's first NVN call waits for it
     const char* name = reinterpret_cast<const char*>(static_cast<uintptr_t>(reg(c, 0)));
     const uint64_t a = proc_address(name);
     NXLOG_D(kTag, "nvnBootstrapLoader(\"%s\") -> 0x%llx, caller=0x%llx", name ? name : "(null)", u64(a), u64(lr(c) - 4));
@@ -116,6 +118,7 @@ void bootstrap_loader(::Ctx* c) {
 
 // void* nvnDeviceGetProcAddress(const NVNdevice* device, const char* name)
 void device_get_proc_address(::Ctx* c) {
+    boot_gpu_wait();
     const char* name = reinterpret_cast<const char*>(static_cast<uintptr_t>(reg(c, 1)));
     const uint64_t a = proc_address(name);
     NXLOG_D(kTag, "nvnDeviceGetProcAddress(\"%s\") -> 0x%llx, caller=0x%llx", name ? name : "(null)", u64(a), u64(lr(c) - 4));
