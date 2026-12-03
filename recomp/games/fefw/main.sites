@@ -180,6 +180,10 @@ midhook 0x71011eb084
 # spoken text (ObeliskChamber_frame.cpp, [fefw] frame_fixes): the talk sequence asks the text step 0x115d330 (x0 = the window's text, w1 =
 # letters to add, 3 a frame from 0x1154754) -> w0 finished; the entry hook skips it off the 30 Hz ticks (after Fortune's Eden v1.6.8.6)
 entryhook 0x710115d330
+# talk portraits posed every frame (ObeliskChamber_frame.cpp, [fefw] portrait_smooth, #282, off by default): in the Spine wrapper 0x1947dd0,
+# the instruction after `fdiv s8, 1.0, fps` (s8 = 1 / the skeleton's fps at +0x358, s9 = the frame's time, x19 = the portrait), before the
+# accumulator (+0x35c) is loaded; the hook makes each call a full step of the frame's time
+inline 0x7101947e20
 # Sites EmblemWeave lifts with, kept here so code mods made for it find the same sites (no hook of this port uses them; a site with
 # no hook attached only passes through). EmblemWeave's npc_log: the update's reference position (v2) and the character show / hide call (x0 chara, w1 mode)
 inline 0x7101041d7c
