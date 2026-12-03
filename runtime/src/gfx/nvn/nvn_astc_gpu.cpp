@@ -1435,7 +1435,7 @@ bool ctx_make(AsyncCtx& c) {
     const VkDevice d = vkdev();
     VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-    pci.queueFamilyIndex = device().queue_family();
+    pci.queueFamilyIndex = device().async_queue_family();
     if (vkCreateCommandPool(d, &pci, nullptr, &c.pool) != VK_SUCCESS) return false;
     VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool = c.pool;

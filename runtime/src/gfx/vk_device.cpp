@@ -1050,14 +1050,32 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         std::transform(ac.begin(), ac.end(), ac.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (ac.empty()) ac = "off";    // set but empty (an ini line with no value, or the A/B harness clearing the variable): the default
         const bool want = ac == "on" || ac == "true" || ac == "1" || (ac == "auto" && props_.vendorID != 0x8086);
-        if (want && queue_family_ < nfam) {
+        // [gfx] async_family (default graphics): `compute` puts that queue in a compute-only family instead (NVIDIA's and AMD's async
+        // compute engines; AMD's Windows driver has one queue in its graphics family, so it has no other way to get one). Buffers made by
+        // create_buffer are then shared by both families (VK_SHARING_MODE_CONCURRENT), so the async passes' blocks, scratch, output and
+        // read-back need no ownership transfers; images stay with the graphics family (the copies into them run on the frame's queue).
+        std::string af = config_get_str("gfx", "async_family", "graphics");
+        std::transform(af.begin(), af.end(), af.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool want_compute = af == "compute";
+        if (!af.empty() && af != "graphics" && !want_compute) NXLOG_W(kTag, "[gfx] async_family '%s' is not graphics or compute: using graphics", af.c_str());
+        if (want && want_compute) {
+            for (uint32_t i = 0; i < nfam; ++i) {
+                const VkQueueFlags fl = fams[i].queueFlags;
+                if ((fl & VK_QUEUE_COMPUTE_BIT) && !(fl & VK_QUEUE_GRAPHICS_BIT) && fams[i].queueCount > 0 && fams[i].timestampValidBits > 0) {
+                    async_family_ = i;
+                    break;
+                }
+            }
+            if (async_family_ == UINT32_MAX)
+                NXLOG_I(kTag, "async compute: [gfx] async_family = compute, but no compute-only family with timestamps: off");
+        } else if (want && queue_family_ < nfam) {
             if (fams[queue_family_].queueCount > 1 + fg_queues) async_index = 1 + fg_queues;
             else NXLOG_I(kTag, "async compute: off (the graphics family has %u queue(s), none to spare)", fams[queue_family_].queueCount);
         }
         // one line whatever the outcome (a laptop run with auto logged nothing here: which part said no)
         NXLOG_I(kTag, "async compute: [gfx] async_compute = '%s', vendor 0x%04x, family %u of %u, %u queue(s) in it, %u for frame generation -> %s",
                 ac.c_str(), props_.vendorID, queue_family_, nfam, queue_family_ < nfam ? fams[queue_family_].queueCount : 0u, fg_queues,
-                async_index ? "on" : !want ? "off (setting or vendor)" : "off (no queue to spare or no family)");
+                async_index || async_family_ != UINT32_MAX ? "on" : !want ? "off (setting or vendor)" : "off (no queue to spare or no family)");
     } else {
         NXLOG_I(kTag, "async compute: off (headless)");
     }
@@ -1069,6 +1087,13 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     qci.queueFamilyIndex = queue_family_;
     qci.queueCount = 1 + fg_queues + (async_index ? 1 : 0);
     qci.pQueuePriorities = qprio;
+    VkDeviceQueueCreateInfo qcis[2] = {qci, {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}};
+    const float async_prio = 0.5f;
+    if (async_family_ != UINT32_MAX) {   // [gfx] async_family = compute: one queue of that family, at the same lower priority
+        qcis[1].queueFamilyIndex = async_family_;
+        qcis[1].queueCount = 1;
+        qcis[1].pQueuePriorities = &async_prio;
+    }
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &en};
     // Video memory (VK_EXT_memory_budget is enabled above, with the priority and pageable extensions).
     // AMD's driver refuses an allocation that takes this process past the size of a heap (VK_ERROR_OUT_OF_DEVICE_MEMORY) where other
@@ -1082,8 +1107,8 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         overalloc.pNext = dci.pNext;
         dci.pNext = &overalloc;
     }
-    dci.queueCreateInfoCount = 1;
-    dci.pQueueCreateInfos = &qci;
+    dci.queueCreateInfoCount = async_family_ != UINT32_MAX ? 2 : 1;
+    dci.pQueueCreateInfos = qcis;
     dci.enabledExtensionCount = static_cast<uint32_t>(dev_exts.size());
     dci.ppEnabledExtensionNames = dev_exts.data();
     r = vkCreateDevice(physical_, &dci, nullptr, &device_);
@@ -1125,6 +1150,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     if (async_index) {
         vkGetDeviceQueue(device_, queue_family_, async_index, &async_queue_);
         NXLOG_I(kTag, "async compute: queue %u of family %u ([gfx] async_compute)", async_index, queue_family_);
+    } else if (async_family_ != UINT32_MAX) {
+        vkGetDeviceQueue(device_, async_family_, 0, &async_queue_);
+        NXLOG_I(kTag, "async compute: queue 0 of compute-only family %u ([gfx] async_family = compute); buffers are shared by families %u and %u",
+                async_family_, queue_family_, async_family_);
     }
     if (fg_queues) extras::ffx_fg_install(*this, fg_queues);
 
@@ -1794,6 +1823,12 @@ VkResult Device::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memo
     bi.size = size;
     bi.usage = usage;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    const uint32_t families[2] = {queue_family_, async_family_};
+    if (async_family_ != UINT32_MAX) {   // [gfx] async_family = compute: the async queue's family uses these buffers too
+        bi.sharingMode = VK_SHARING_MODE_CONCURRENT;
+        bi.queueFamilyIndexCount = 2;
+        bi.pQueueFamilyIndices = families;
+    }
     VmaAllocationCreateInfo ai = {};
     ai.usage = VMA_MEMORY_USAGE_AUTO;
     ai.priority = 1.0f;   // VK_EXT_memory_priority, a dedicated allocation: buffers are what draws read (pool copies among them), and small next to the images
