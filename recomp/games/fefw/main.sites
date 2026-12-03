@@ -20,6 +20,69 @@ inline 0x710180ef44
 # (`fdiv s0, s1, s0`) and the hook may replace it with the frame's real step
 inline 0x71007358b8
 inline 0x7100735934
+# real step (runtime games/ObeliskChamber/ObeliskChamber_realstep.cpp, [fefw] real_step, off by default): the instruction after each
+# `fdiv sN, s60, starget` that makes 60 / target frame rate (graphics +0x1dc) the frame's step; the hook may put the time manager's real step
+# in sN (the register is in the runtime's table). Without the setting no hook is registered and the sites do nothing.
+inline 0x7100658bf4
+inline 0x7100735334
+inline 0x71007353f4
+inline 0x7100735490
+inline 0x7100735524
+inline 0x71007366f8
+inline 0x71007383f8
+inline 0x7100746974
+inline 0x7100770d70
+inline 0x71007734b8
+inline 0x710077606c
+inline 0x71007c37c8
+inline 0x71007c3910
+inline 0x71007c7a20
+inline 0x710086fef8
+inline 0x710087108c
+inline 0x710087308c
+inline 0x7100873578
+inline 0x7100f677a8
+inline 0x7100f678b0
+inline 0x71010073ec
+inline 0x7101027018
+inline 0x7101027120
+inline 0x71010f7c40
+inline 0x71011126a0
+inline 0x7101153078
+inline 0x71011579ec
+inline 0x7101157be8
+inline 0x71011b21c0
+inline 0x71011e7700
+inline 0x71011f045c
+inline 0x71011f236c
+inline 0x71011f2418
+inline 0x710139c780
+inline 0x710139dc4c
+inline 0x710139de34
+inline 0x71013a19a0
+inline 0x71013a6cb4
+inline 0x71013a7694
+inline 0x71013a9174
+inline 0x71013aa5b0
+inline 0x71013ab74c
+inline 0x71016d48f4
+inline 0x7101773c3c
+inline 0x7101775d8c
+inline 0x71017784f4
+inline 0x7101779168
+inline 0x7101780fc8
+inline 0x71017aaefc
+inline 0x71017b644c
+inline 0x71017f6518
+inline 0x71017fe164
+inline 0x71017fe2b0
+inline 0x71017fe400
+inline 0x71017fe534
+inline 0x71017fed18
+inline 0x710196c718
+inline 0x710196c778
+inline 0x71019ef364
+inline 0x7101a4194c
 # ultrawide (runtime games/fefw/fefw_wide.cpp, [fefw] ultrawide). The camera, UI, scissor, marker, 2D-effect and movie sites follow Kompas9's
 # MIT-licensed 3440x1440 IPS for this build (github.com/Kompas9/Switch-Game-Patches, games/Fire-Emblem-Fortunes-Weave); the picture / window
 # and off-screen indicator sites are this port's. The runtime computes every value from the output's aspect.
