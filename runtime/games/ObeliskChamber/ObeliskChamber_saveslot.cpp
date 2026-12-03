@@ -36,7 +36,9 @@
 #include <filesystem>
 #include <initializer_list>
 #include <mutex>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ObeliskChamber_game.h"
@@ -47,12 +49,14 @@
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 #include "nxrt/services.h"
+#include "nxrt/services_api.h"
 
 namespace nxrt::games::ObeliskChamber {
 namespace {
 namespace stdfs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 constexpr const char* kTag = "fefw.saveslot";
+constexpr const char* kNoteFile = "Note.txt";   // a slot's note (row_minus)
 constexpr uint64_t kVtContinue = 0x20c2d78, kVtNewGame = 0x20c2b08, kVtDelete = 0x20c41e8, kVtContinueNew = 0x20c3168;
 constexpr uint64_t kVtSave[] = {0x212ab80, 0x20144e8, 0x214c8c0};
 constexpr uint64_t kGetText = 0x1718dc0, kContinueA = 0x16d4ae0, kNewGameA = 0x16d4810, kDeleteA = 0x16d6910, kSaveA = 0x188b880, kContinueNewA = 0x16d4ea0;
@@ -530,6 +534,7 @@ void newgame_acall(::Ctx* c) {
                     if (ec) NXLOG_W(kTag, "New Game: slot %s keeps an earlier Global (%s)", target.c_str(), ec.message().c_str());
                     else NXLOG_I(kTag, "New Game: slot %s held an earlier Global, renamed Global.old", target.c_str());
                 }
+                if (!has_save(target)) stdfs::remove(dst / kNoteFile, ec);   // a note left by a deleted save is not this game's
                 if (has_save(g_active)) g_before_new = g_active;
                 set_active(target);
                 NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
@@ -583,16 +588,95 @@ std::string row_slot(int i) {
     return at >= 0 && at < save_rows() && i < save_rows() + g_load_rows ? g_rows[static_cast<size_t>(at)] : std::string();
 }
 int row_page(int i) { return is_load_row(i) ? 1 : 0; }
+
+// Notes (#277): minus on a row with a save opens the on-screen keyboard; the text is kept in the slot's folder (Note.txt, UTF-8, one line),
+// so it goes with the save when it is saved to another slot, and it can be edited in a text editor too. The row's label shows it. Empty
+// text removes it. The game never opens the file.
+constexpr size_t kNoteMax = 32;                 // characters
+std::atomic<bool> g_note_asking{false};         // one keyboard question at a time
+std::string read_note(const std::string& slot) {
+    std::ifstream in(dir_of(slot) / kNoteFile, std::ios::binary);
+    std::string line;
+    if (!in || !std::getline(in, line)) return std::string();
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF && static_cast<unsigned char>(line[1]) == 0xBB &&
+        static_cast<unsigned char>(line[2]) == 0xBF)
+        line.erase(0, 3);                       // a BOM from Notepad
+    for (char& ch : line)
+        if (static_cast<unsigned char>(ch) < 0x20) ch = ' ';
+    if (line.size() > 96) line.resize(96);
+    while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0x80) line.pop_back();   // no cut UTF-8 sequence
+    if (!line.empty() && static_cast<unsigned char>(line.back()) >= 0xC0) line.pop_back();
+    return line;
+}
+void write_note(const std::string& slot, const std::string& text) {
+    std::error_code ec;
+    const stdfs::path f = dir_of(slot) / kNoteFile;
+    if (text.empty()) {
+        stdfs::remove(f, ec);
+        NXLOG_I(kTag, "note: slot %s has none now", slot.c_str());
+        return;
+    }
+    {
+        std::ofstream out(f, std::ios::binary | std::ios::trunc);
+        out << text << "\n";
+        if (!out) {
+            NXLOG_W(kTag, "note: cannot write %s", f.string().c_str());
+            return;
+        }
+    }
+    NXLOG_I(kTag, "note: slot %s is \"%s\"", slot.c_str(), text.c_str());
+}
+void row_minus(::Ctx*, int i) {
+    const std::string slot = row_slot(i);
+    if (slot.empty()) return;
+    std::string note;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (!has_save(slot)) return;            // New Slot: nothing to name yet
+        note = read_note(slot);
+    }
+    if (!services::swkbdui::prompt_enabled()) {
+        NXLOG_I(kTag, "note: the on-screen keyboard is off ([applet] swkbd_prompt), so notes are written in %s",
+                (dir_of(slot) / kNoteFile).string().c_str());
+        return;
+    }
+    if (g_note_asking.exchange(true)) return;
+    services::swkbdui::Request r;
+    r.header = "Note for slot " + slot;
+    r.sub = "Shown beside the slot in the save list. Leave it empty to remove it.";
+    r.ok_text = "OK";
+    r.initial = note;
+    r.max_len = kNoteMax;
+    // the keyboard is drawn by the overlay while the game runs on: the question waits on a thread of its own
+    std::thread([slot, r] {
+        std::string text;
+        const bool ok = services::swkbdui::ask(r, &text);
+        while (!text.empty() && text.back() == ' ') text.pop_back();
+        for (char& ch : text)
+            if (static_cast<unsigned char>(ch) < 0x20) ch = ' ';
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (ok && has_save(slot)) {
+                write_note(slot, text);
+                g_written_at = Clock::now();    // the rows are drawn again (rows_dirty)
+            }
+        }
+        g_note_asking = false;
+    }).detach();
+}
 void row_label(int i, char* out, size_t n) {
     const std::string slot = row_slot(i);
     if (slot.empty()) return;
     bool saved = true;
-    if (i == 0) {
+    std::string note;
+    {
         std::lock_guard<std::mutex> lk(g_mu);
-        saved = has_save(slot);
+        if (i == 0) saved = has_save(slot);
+        if (saved) note = read_note(slot);
     }
     if (!saved) std::snprintf(out, n, "New Slot");
-    else std::snprintf(out, n, "Slot %s%s", slot.c_str(), slot == g_row_active ? " (in use)" : "");
+    else std::snprintf(out, n, "Slot %s%s%s%s", slot.c_str(), note.empty() ? "" : ": ", note.c_str(), slot == g_row_active ? " (in use)" : "");
 }
 void row_value(int i, char* out, size_t n) {
     const std::string slot = row_slot(i);
@@ -616,10 +700,11 @@ void row_help(int i, char* out, size_t n) {
         if (saved) describe(slot, &when);
     }
     const std::string at = when.empty() ? std::string() : "Saved " + when + ". ";
-    if (is_load_row(i)) std::snprintf(out, n, "%sLoads this slot. Progress since your last save is lost.", at.c_str());
+    const char* note = saved && services::swkbdui::prompt_enabled() ? " Minus: write a note." : "";
+    if (is_load_row(i)) std::snprintf(out, n, "%sLoads this slot. Progress since your last save is lost.%s", at.c_str(), note);
     else if (!saved) std::snprintf(out, n, "Saves to a new slot and keeps the slot in use as it is.");
-    else if (slot == g_row_active) std::snprintf(out, n, "%sSaves to the slot in use.", at.c_str());
-    else std::snprintf(out, n, "%sSaves over this slot. Its old contents are kept in a .bak folder.", at.c_str());
+    else if (slot == g_row_active) std::snprintf(out, n, "%sSaves to the slot in use.%s", at.c_str(), note);
+    else std::snprintf(out, n, "%sSaves over this slot. Its old contents are kept in a .bak folder.%s", at.c_str(), note);
 }
 // The rows' values are read from the files: they are drawn again for a moment after the game wrote to the save.
 bool rows_dirty() {
@@ -777,6 +862,7 @@ void save_acall(::Ctx* c) {
         list.pick = row_pick;
         list.back = rows_back;
         list.dirty = rows_dirty;
+        list.minus = row_minus;
         g_save_item = item;
         g_load_armed = -1;
         if (optmenu_open_list(c, item, list)) {

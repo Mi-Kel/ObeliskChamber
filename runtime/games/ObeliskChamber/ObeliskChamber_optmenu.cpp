@@ -1203,7 +1203,17 @@ uint64_t find_no_first() {
 // slot 114, minus: the game's "reset the options?" prompt, whose Yes resets ours. Nothing on a pick list.
 void menu_minus(::Ctx* c) {
     const uint64_t menu = c->x[0];
-    if (is_list_menu(menu) || !g_reset_ok) {
+    if (is_list_menu(menu)) {      // a pick list: minus goes to the row under the cursor (the save list's note)
+        uint64_t cur = 0;
+        const int li = rd(menu + kMenuCurrent, &cur) && cur ? list_row(cur) : -1;
+        c->x[0] = 0;
+        if (li >= 0 && g_list.minus) {
+            g_list.minus(c, li);
+            c->x[0] = 0;
+        }
+        return;
+    }
+    if (!g_reset_ok) {
         c->x[0] = 0;
         return;
     }
