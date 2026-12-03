@@ -635,11 +635,16 @@ int Volume::move_pending(const std::string& from, const std::string& to) {
         stdfs::rename(wf / files[i], wt / files[i], e2);
         if (e2) {
             NXLOG_E("fs", "moving the pending %s/%s to %s failed: %s", from.c_str(), to_u8(files[i]).c_str(), to.c_str(), e2.message().c_str());
+            bool back = true;
             for (size_t j = 0; j < i; ++j) {
                 std::error_code e3;
                 stdfs::rename(wt / files[j], wf / files[j], e3);
+                if (e3) {
+                    back = false;
+                    NXLOG_E("fs", "putting the pending %s/%s back failed: %s (it stays below %s)", from.c_str(), to_u8(files[j]).c_str(), e3.message().c_str(), to.c_str());
+                }
             }
-            stdfs::remove_all(wt, ec);
+            if (back) stdfs::remove_all(wt, ec);   // a file that did not go back is kept rather than lost
             return -1;
         }
     }

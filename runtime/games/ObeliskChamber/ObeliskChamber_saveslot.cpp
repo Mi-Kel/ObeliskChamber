@@ -157,7 +157,7 @@ std::string next_free() {
         std::snprintf(b, sizeof b, "%03d", i);
         if (!has_save(b)) return b;
     }
-    return "999";
+    return std::string();   // every folder holds a save
 }
 void set_active(const std::string& slot) {
     if (slot == g_active) return;
@@ -196,10 +196,18 @@ void write_note(const std::string& slot, const std::string& text) {
 std::string clean_note(const std::string& in) {
     std::string out;
     size_t chars = 0;
+    if (in.size() >= 2 && ((static_cast<unsigned char>(in[0]) == 0xFF && static_cast<unsigned char>(in[1]) == 0xFE) ||
+                           (static_cast<unsigned char>(in[0]) == 0xFE && static_cast<unsigned char>(in[1]) == 0xFF)))
+        return out;   // a UTF-16 file (Notepad's "Unicode"): not read
     for (size_t i = 0; i < in.size() && chars < kNoteMax;) {
         const unsigned char ch = static_cast<unsigned char>(in[i]);
-        const size_t len = ch < 0x80 ? 1 : (ch >> 5) == 6 ? 2 : (ch >> 4) == 14 ? 3 : (ch >> 3) == 30 ? 4 : 1;
-        if (ch < 0x20 || ch == 0x7f) {
+        size_t len = ch < 0x80 ? 1 : (ch >> 5) == 6 ? 2 : (ch >> 4) == 14 ? 3 : (ch >> 3) == 30 ? 4 : 0;
+        for (size_t k = 1; len && k < len; ++k)   // every continuation byte there
+            if (i + k >= in.size() || (static_cast<unsigned char>(in[i + k]) & 0xC0) != 0x80) len = 0;
+        if (len == 0) {      // not UTF-8 (an ANSI file's "é"): a question mark
+            out += '?';
+            ++i;
+        } else if (ch < 0x20 || ch == 0x7f) {
             out += ' ';
             ++i;
         } else {
@@ -485,9 +493,17 @@ void apply_pending() {
     }
     if (!slot_name(target) || target == g_active || g_root.empty()) return;
     const stdfs::path src = dir_of(g_active), dst = dir_of(target);
+    const stdfs::path bak = root_path() / (target + ".bak");
+    bool had_old = false;
     std::error_code ec;
+    // On a failure below the picked slot gets back what it held, and the save stays in the slot in use.
+    auto undo = [&] {
+        std::error_code e;
+        stdfs::remove_all(dst, e);
+        if (had_old) stdfs::rename(bak, dst, e);
+        if (e) NXLOG_W(kTag, "slot %s could not be put back (%s): its old contents are in %s", target.c_str(), e.message().c_str(), bak.string().c_str());
+    };
     if (stdfs::exists(dst, ec)) {      // the slot saved over: its old contents stay beside it
-        const stdfs::path bak = root_path() / (target + ".bak");
         stdfs::remove_all(bak, ec);
         ec.clear();
         stdfs::rename(dst, bak, ec);
@@ -495,12 +511,14 @@ void apply_pending() {
             NXLOG_W(kTag, "cannot set aside the old slot %s (%s): this save stays in %s", target.c_str(), ec.message().c_str(), g_active.c_str());
             return;
         }
+        had_old = true;
     }
     ec.clear();
     if (stdfs::exists(src, ec)) stdfs::copy(src, dst, stdfs::copy_options::recursive, ec);
     else stdfs::create_directories(dst, ec);
     if (ec) {
         NXLOG_W(kTag, "cannot copy slot %s to %s (%s): this save stays in %s", g_active.c_str(), target.c_str(), ec.message().c_str(), g_active.c_str());
+        undo();
         return;
     }
     // The copy above holds the slot's last committed save. What the game has written since (often Global, just before the file that
@@ -511,6 +529,7 @@ void apply_pending() {
     const int moved = services::save_move_pending(g_root, "/" + g_active, "/" + target);
     if (moved < 0) {   // nothing moved: the save stays whole in the slot in use (slot `target` holds a copy of its last commit)
         NXLOG_W(kTag, "Save: the game's pending writes cannot move from slot %s to %s: this save stays in %s", g_active.c_str(), target.c_str(), g_active.c_str());
+        undo();
         return;
     }
     NXLOG_I(kTag, "saving to slot %s (a copy of slot %s, %d pending change(s) moved with it): %s", target.c_str(), g_active.c_str(), moved, dst.string().c_str());
@@ -773,34 +792,44 @@ void delete_acall(::Ctx* c) {
 // goes back to the slot before it. The folder starts empty, as the console's save does after Delete Save: each slot is a playthrough of its
 // own. Up to 0.3.4 it got a copy of the Global file of the slot in use, which says which routes are done and that Part 2 is open, but none of
 // the Route_* files: Part 2 then started with no route data and went back to the Strife Obelisk, and Part 1 showed no characters (#292).
-// [fefw] new_game_global = true keeps that copy. A Global left in the folder by an earlier New Game (no Auto beside it) is renamed
-// Global.old, so the new game does not pick it up.
+// [fefw] new_game_global = true keeps that copy. Files left in the folder without a save are set aside first (<slot>.old-N).
 void newgame_acall(::Ctx* c) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
         g_load_slot.clear();
         const std::string target = g_root.empty() ? g_active : next_free();
+        if (target.empty()) {      // 000 to 999 all hold a save: New Game would play over one
+            NXLOG_W(kTag, "New Game: every slot from 000 to 999 holds a save; delete one first");
+            c->x[0] = 0;
+            return;
+        }
         g_hero_trusted = false;                          // the name in memory is the last playthrough's until shown otherwise
         g_hero_at_new_game = hero_in_memory();
-        if (!g_root.empty() && !has_save(target)) {      // a new playthrough: the hero is "Eshmel" again until it names him
-            std::error_code ec;
-            stdfs::remove(dir_of(target) / kHeroFile, ec);
-        }
-        if (target != g_active) {
+        if (!g_root.empty()) {
             const stdfs::path src = dir_of(g_active), dst = dir_of(target);
             std::error_code ec;
+            // Files left in a folder without a save (an earlier New Game backed out of, a save deleted by hand: Global, Chapter_*, Route_*,
+            // note.txt, hero.txt) are not this game's: the folder is set aside whole as <slot>.old-N, and the new game starts empty.
+            bool leftovers = false;
+            for (stdfs::directory_iterator it(dst, ec), end; !ec && it != end; it.increment(ec)) leftovers = true;
+            ec.clear();
+            if (leftovers) {
+                stdfs::path aside;
+                for (int n = 1; n < 1000; ++n) {
+                    aside = root_path() / (target + ".old-" + std::to_string(n));
+                    if (!stdfs::exists(aside, ec)) break;
+                }
+                stdfs::rename(dst, aside, ec);
+                if (ec) NXLOG_W(kTag, "New Game: slot %s holds files of an earlier game that cannot be set aside (%s)", target.c_str(), ec.message().c_str());
+                else NXLOG_I(kTag, "New Game: slot %s held files of an earlier game, set aside as %s", target.c_str(), aside.filename().string().c_str());
+                ec.clear();
+            }
             stdfs::create_directories(dst, ec);
             if (ec) NXLOG_W(kTag, "cannot make slot %s (%s): the new game uses slot %s", target.c_str(), ec.message().c_str(), g_active.c_str());
-            else {
+            else if (target != g_active) {
                 static const bool copy_global = config_get_bool("fefw", "new_game_global", false);
-                if (copy_global) {
-                    if (stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec)) stdfs::copy_file(src / "Global", dst / "Global", ec);
-                } else if (stdfs::exists(dst / "Global", ec) && !has_save(target)) {
-                    stdfs::rename(dst / "Global", dst / "Global.old", ec);
-                    if (ec) NXLOG_W(kTag, "New Game: slot %s keeps an earlier Global (%s)", target.c_str(), ec.message().c_str());
-                    else NXLOG_I(kTag, "New Game: slot %s held an earlier Global, renamed Global.old", target.c_str());
-                }
+                if (copy_global && stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec)) stdfs::copy_file(src / "Global", dst / "Global", ec);
                 if (has_save(g_active)) g_before_new = g_active;
                 set_active(target);
                 NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
