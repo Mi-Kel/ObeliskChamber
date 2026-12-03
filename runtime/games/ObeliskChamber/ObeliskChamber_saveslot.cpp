@@ -77,6 +77,7 @@ std::string g_target;
 Clock::time_point g_deadline;
 Clock::time_point g_written_at{};       // the game's last write to the save
 std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
+Clock::time_point g_load_at{};         // when that prompt was asked for ([fefw] load_prompt_files)
 std::vector<std::string> g_cache;      // the slots, for the labels
 Clock::time_point g_cache_at;
 bool g_cache_ok = false;
@@ -325,10 +326,14 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         return;
     }
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
-    // While the game's Continue prompt shows another slot's save for the Load list (g_load_slot), its other reads of "000" go to that
-    // slot too: the prompt is handed "vNNN/Auto", but what it shows beside it (the character, the routes done) comes from the save's
-    // other files, which it reads through the game's fixed "000" paths and so got from the slot in use (#277). Reads only.
-    if (!write && !g_load_slot.empty() && g_load_slot != g_active && path->size() > 4) {
+    // [fefw] load_prompt_files (test, off): while the game's Continue prompt shows another slot's save for the Load list (g_load_slot,
+    // for at most 2 minutes), its other reads of "000" go to that slot too. The prompt is handed "vNNN/Auto", but what it shows beside it
+    // (the character, the routes done) may come from the save's other files, read through the game's fixed "000" paths, so from the slot
+    // in use (#277). Reads only. Off until a test shows the prompt does not load those files into the playthrough in memory (a No would
+    // then keep another slot's routes, and the next save write them here).
+    static const bool load_files = config_get_bool("fefw", "load_prompt_files", false);
+    if (load_files && !write && !g_load_slot.empty() && g_load_slot != g_active && path->size() > 4 &&
+        Clock::now() - g_load_at <= std::chrono::minutes(2)) {
         if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the Load list's prompt)", path->c_str(), g_load_slot.c_str());
         path->replace(1, 3, g_load_slot);
         return;
@@ -509,6 +514,7 @@ void newgame_acall(::Ctx* c) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
+        g_load_slot.clear();
         const std::string target = g_root.empty() ? g_active : next_free();
         if (target != g_active) {
             const stdfs::path src = dir_of(g_active), dst = dir_of(target);
@@ -683,6 +689,7 @@ uint32_t load_pick(::Ctx* c, int i) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
         g_load_slot = slot;
+        g_load_at = Clock::now();
         NXLOG_I(kTag, "Load: the game's Continue prompt for slot %s", slot.c_str());
     }
     call(c, g_base + kContinuePrompt, {root, reinterpret_cast<uint64_t>(view), reinterpret_cast<uint64_t>(fn)});
