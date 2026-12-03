@@ -347,6 +347,7 @@ void play_install(uint64_t base, play::GameHost*, const play::Settings&) {
         s.cursor_x = hook_add_inline(base + kCursorStepX, &hook_cursor_step);
         s.cursor_y = hook_add_inline(base + kCursorStepY, &hook_cursor_step);
     }
+    realstep_install(base);   // [fefw] real_step (off by default): the other 60 / target steps (ObeliskChamber_realstep.cpp)
     if (media::movie_decoder_enabled()) {
         s.movie_select = hook_add_inline(base + kMovieSelect, &hook_movie_select);
         s.movie_count = hook_add_inline(base + kMovieCount, &hook_movie_count);
@@ -423,6 +424,7 @@ void play_remove() {
     State& s = st();
     wide_remove();
     crowd_remove();
+    realstep_remove();
     for (uint32_t* h : {&s.hook, &s.movie_select, &s.movie_count, &s.step_hook, &s.cursor_x, &s.cursor_y}) {
         if (*h) hook_remove(*h);
         *h = 0;

@@ -38,7 +38,7 @@ Read this before proposing or changing anything. It says what the project is, th
 - **2-hour soak (laptop, Nov 28, master 5f991b6):** flat over the session. Walk scenes held 59.1–59.4 fps with 1% lows of 43.6–46.0. Heap commit reached 5,205 MiB by minute 40 and stayed; 3,653 MiB was in RAM at the end. The working set peaked at 7,468 MiB. 1,018 hitches over the 2 hours (about 170 per 20 minutes), mostly at loads: file reads plus staging, and pool copies; 166 of them had no tracked cause.
 
 ## 3. Tried — don't propose again without a new reason
-Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `cpu_small`, the feedback-loop layout, `heap_pretouch`) are not in master's code; their branches hold them.
+Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `cpu_small`, the feedback-loop layout, `heap_pretouch`) are not in master's code; their branches hold them. The no-gain switches `wake_after_unlock`, `per_object_wakes` and `prep_ahead` were removed from master (Dec 2026); git history holds them.
 
 | Idea | Result |
 |---|---|
@@ -112,7 +112,7 @@ Ranked by how much the evidence points at them. Each comes with what to measure 
 - **A/B tool:** `tools/perf/ab_run.ps1` (`-A`/`-B` environment strings, `-Runs`, `-Warmup`, a route `.tt`), then `tools/perf/perf_report.py` for per-scene mean fps, 1% low, worst frame, hitches and render-thread replay. Routes and scene meanings are in `docs/PERF_ROUTES.md`.
 - **GPU-bound A/B:** uncap with `NXRT_FEFW_FPS120=1;NXRT_FEFW_FPS240=1`. Use `NXRT_PROF_GPU_STATS=300` for GPU busy time, pass ends and barriers.
 - **Log lines that matter:** the 10 s hitch summary and per-hitch lines, `load: load N` lines (time and page faults per load). Off by default, turn on when needed: `nvn.census` (memory, `[diag] load_census = 1`; it runs 1,200 presents after each load ends (about 10–20 s at 120–60 fps) and causes a stutter there, so leave it off in timing runs), `nvn.rstats` (render thread, `[nvn] replay_stats = N`) and the main-thread wait split (`[kernel] occupancy = N`).
-- **Settings:** every switch is documented in `runtime/docs/CONFIG.md`, and the build keeps a list of known keys from it. A new key needs a row there.
+- **Settings:** every key has a row in `runtime/docs/CONFIG.md` (player and tuning keys, by topic, with a Kind column) or `runtime/docs/CONFIG_DEV.md` (logging, profiling, measurement, test). The build warns about a key the code reads with no row. A new key needs a row in the right topic; a key players may change also goes in `docs/SETTINGS_GUIDE.md`.
 - **Noise:** the laptop's run-to-run spread is about ±2% on mean fps and more on 1% lows. Use 4–5 runs a side, and treat overlapping ranges as no result.
 
 ## 7. Where things are

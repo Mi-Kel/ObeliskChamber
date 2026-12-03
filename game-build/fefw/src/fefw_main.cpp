@@ -521,7 +521,9 @@ int fefw_run(int argc, char** argv) {
 
     nxrt::InitOptions opt;
     opt.ini_path = ini;
-    opt.log_path = logp;
+    // No --log and no [log] path in the ini: ObeliskChamber.log, the name the launcher's reports and the F1 page look for. Before, only an
+    // ini the launcher created had [log] path set, so a run folder with an older or hand-made ini wrote the runtime's nxrt.log.
+    opt.log_path = logp ? logp : "ObeliskChamber.log";
     opt.app_build = FEFW_BUILD_ID;   // the log's first line and the crash reports name the build
     if (!nxrt::init(opt)) die("runtime start-up failed (address-space layout)");
     for (const auto& kv : boot_opts) nxrt::config_set("boot", kv.first.c_str(), kv.second.c_str());

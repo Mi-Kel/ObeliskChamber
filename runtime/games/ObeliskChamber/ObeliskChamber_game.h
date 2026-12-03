@@ -50,6 +50,10 @@ struct ClockInfo {
 ClockInfo clock_info();
 void set_clock_log(int period_s);   // live
 
+// ObeliskChamber_realstep.cpp: [fefw] real_step (off by default), the time manager's real step for 60 / target at the game's per-frame sites
+void realstep_install(uint64_t base);
+void realstep_remove();
+
 // ObeliskChamber_frame.cpp: per-frame amounts kept at their real speed at 60 and 120 fps ([fefw] frame_fixes, frame_fixes_skip)
 void frame_install(uint64_t base);
 void frame_step(float step, int target);   // once per frame (the time manager's step, frames of 1/59.94 s; the target frame rate)
