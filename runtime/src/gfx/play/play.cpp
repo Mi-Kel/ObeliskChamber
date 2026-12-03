@@ -9,6 +9,7 @@
 //   hid sampling thread                                      PlaySource::poll (200 Hz): reads the pad snapshot and asks the binding engine for the
 //                                                            keyboard and mouse contribution at that instant
 #include "nxrt/pgo.h"
+#include "nxrt/boot_gpu.h"
 #include "nxrt/gauge.h"
 #include "nxrt/extras.h"
 #include "nxrt/lowlat.h"
@@ -788,6 +789,7 @@ void poll_pads(uint64_t now) {
 thread_local bool t_in_update = false;
 
 int update_hook(::Ctx*, uint64_t, void*) {
+    boot_gpu_wait();   // [boot] gpu_thread: the graphics half of play mode at the latest by the first frame (one atomic load once done)
     G& st = g();
     ft::mark("main.update");
     struct InUpdate {

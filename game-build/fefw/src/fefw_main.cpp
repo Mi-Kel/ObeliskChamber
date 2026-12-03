@@ -39,7 +39,6 @@
 
 #include "nxrt/pgo.h"
 #include "nxrt/boot_gpu.h"
-#include "nxrt/boot_timeline.h"
 #include "nxrt/config.h"
 #include "nxrt/cpu_info.h"
 #include "nxrt/diag.h"
@@ -134,7 +133,6 @@ bool dir_exists(const std::string& p) {
 struct GpuBoot {
     std::mutex mu;
     std::condition_variable cv;
-    std::thread worker;
     bool done = false;          // the worker has finished (device, renderer and back end made)
     bool attached = false;      // play::attach_graphics ran (on the main thread)
     bool headless = false;
@@ -187,7 +185,6 @@ void gpu_boot_wait() {
         NXLOG_I("boot", "gpu_thread: the game's first graphics call waited %.2f s for the device", nxrt::log_uptime() - t0);
     }
     if (b.device) {
-        if (b.worker.joinable()) b.worker.join();
         g_gfx_device = std::move(b.device);
         g_gfx_renderer = std::move(b.renderer);
     }
@@ -652,7 +649,7 @@ int fefw_run(int argc, char** argv) {
                 b.main_tid = GetCurrentThreadId();
                 b.started = nxrt::log_uptime();
                 nxrt::boot_gpu_set_wait(&gpu_boot_wait);
-                b.worker = std::thread(&gpu_boot_run);
+                std::thread(&gpu_boot_run).detach();   // done is signalled under the mutex; nothing joins it (an early exit must not)
                 NXLOG_I("boot", "gpu_thread: the graphics device is made on its own thread while the game's modules load ([boot] gpu_thread)");
                 nxrt::play::StartOptions po;   // graphics half later (gpu_boot_wait, on this thread)
                 po.window = !headless;
