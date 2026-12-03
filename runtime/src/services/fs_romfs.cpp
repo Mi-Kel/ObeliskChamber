@@ -563,7 +563,7 @@ bool load_tree_cache(const std::string& cache_path, const TopFingerprint& want, 
         dnodes[i].is_dir = true;
         dnodes[i].name = std::move(name);
         dnodes[i].path = dnodes[parent].path + "/" + dnodes[i].name;
-        dnodes[i].host = join_host(dnodes[parent].host, wn.c_str());
+        dnodes[i].host = long_path(join_host(dnodes[parent].host, wn.c_str()));   // as scan(): \\?\ once past kLongPath
     }
     for (uint32_t j = 0; j < file_count; j++) {
         uint32_t parent = 0;
@@ -577,7 +577,7 @@ bool load_tree_cache(const std::string& cache_path, const TopFingerprint& want, 
         Node f;
         f.name = std::move(name);
         f.path = dnodes[parent].path + "/" + f.name;
-        f.host = join_host(dnodes[parent].host, wn.c_str());
+        f.host = long_path(join_host(dnodes[parent].host, wn.c_str()));
         f.size = sz;
         dnodes[parent].kids.push_back(std::move(f));
     }
@@ -671,6 +671,12 @@ void save_tree_cache(const std::string& cache_path, const TopFingerprint& fp, co
     DeleteFileW(tmp.c_str());
 }
 
+bool romfs_cache_in_use() {
+    CacheConfig& c = cache_config();
+    std::lock_guard<std::mutex> lk(c.mu);
+    return !c.loaded_from.empty() && !c.invalidated;
+}
+
 // A RomFS file could not be read: the cached tree may be stale (a file moved or deleted under the top level), so the file goes and the
 // next start reads the folder again.
 void romfs_cache_invalidate() {
@@ -679,7 +685,8 @@ void romfs_cache_invalidate() {
     if (c.loaded_from.empty() || c.invalidated) return;
     c.invalidated = true;
     DeleteFileW(c.loaded_from.c_str());
-    NXLOG_W("fs", "romfs: a RomFS file read failed: romfs_cache.bin deleted, the next start reads the folder again ([fs] romfs_cache)");
+    NXLOG_W("fs", "romfs: romfs_cache.bin deleted, the next start reads the game's RomFS folder again ([fs] romfs_cache: files changed in that "
+                  "folder below its top level are not noticed until a read fails or a size differs; put mods in [fs] mods)");
 }
 
 // The tree of dir.host read from the host: the game's RomFS folder through romfs_cache.bin when [fs] romfs_cache is on, else scan_tree.
@@ -1197,6 +1204,16 @@ struct RomfsImage::Impl {
         HANDLE h = CreateFileW(f.host.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) return nullptr;
+        // [fs] romfs_cache: a game file whose size is not the one in the tree (replaced in the RomFS folder below its top level, which the
+        // cache does not notice) is served as before this session, cut or padded, so the cache goes and the next start reads the folder
+        if (f.overlay < 0 && !f.mem && f.src == 0 && romfs_cache_in_use()) {
+            LARGE_INTEGER sz{};
+            if (GetFileSizeEx(h, &sz) && static_cast<uint64_t>(sz.QuadPart) != f.size) {
+                NXLOG_W("fs", "romfs: %s is %lld bytes, the tree from romfs_cache.bin says %llu: the RomFS folder changed below its top level",
+                        f.path.c_str(), static_cast<long long>(sz.QuadPart), static_cast<unsigned long long>(f.size));
+                romfs_cache_invalidate();
+            }
+        }
         auto box = std::make_shared<HandleBox>();
         box->h = h;
         if (cache.size() < kOpenFiles) {
