@@ -1398,6 +1398,11 @@ std::string settings_path() {
 // The graphics half of start(): the screenshot provider, the frame limiter's pre-frame hook, the present mode, the F1 overlay and the
 // on-screen keyboard prompt. start() runs it in place when it gets a renderer. With [boot] gpu_thread the device is made on its own
 // thread while the game's modules load, so start() gets none and attach_graphics() runs this later, on the same thread as start().
+void place_window(G& st) {
+    if (st.window && st.settings.display.monitor > 0) platform::move_to_display(st.settings.display.monitor);
+    if (st.window && st.settings.display.window_mode != "windowed") set_window_mode(st.settings.display.window_mode);
+}
+
 void attach_graphics_now(G& st, bool overlay) {
     if (st.renderer) tt::set_screenshot_provider(&screenshot_provider, nullptr);
     if (st.renderer) {
@@ -1470,8 +1475,8 @@ bool start(const StartOptions& opt) {
     // game waits for it (keyboard_service; also headless with swkbd_prompt = force, which has an overlay and no window)
     if (st.window || st.overlay) svc_set_busy_hook(&busy_pump);
     kernel::set_blocked_hook(GetCurrentThreadId(), &keyboard_service);
-    if (st.window && st.settings.display.monitor > 0) platform::move_to_display(st.settings.display.monitor);
-    if (st.window && st.settings.display.window_mode != "windowed") set_window_mode(st.settings.display.window_mode);
+    // [boot] gpu_thread: with no renderer yet the swapchain is being made on another thread; the window moves after attach_graphics
+    if (st.renderer) place_window(st);
 
     const GamePlay* gp = game_play();
     {   // display options: the internal resolution comes from the window as it is now (after the window mode change above)
@@ -1506,6 +1511,7 @@ bool attach_graphics(const StartOptions& opt) {
     st.renderer = opt.renderer;
     attach_graphics_now(st, opt.overlay);
     if (st.overlay) svc_set_busy_hook(&busy_pump);
+    place_window(st);   // after the swapchain exists, as without gpu_thread (the renderer follows the resize)
     apply_frame_cap(st.settings);
     NXLOG_I(kTag, "play mode: graphics attached (overlay %s)", st.overlay ? "on" : "off");
     return true;

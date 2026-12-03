@@ -134,7 +134,9 @@ struct GpuBoot {
     std::mutex mu;
     std::condition_variable cv;
     bool done = false;          // the worker has finished (device, renderer and back end made)
-    bool attached = false;      // play::attach_graphics ran (on the main thread)
+    bool attached = false;      // the main thread took on play::attach_graphics
+    bool attached_done = false; // and it has returned
+    bool gave_up = false;       // another thread stopped waiting for it once (later calls do not wait again)
     bool headless = false;
     nxrt::play::DisplayConfig disp;
     DWORD main_tid = 0;
@@ -142,7 +144,7 @@ struct GpuBoot {
     std::unique_ptr<nxrt::gfx::Device> device;
     std::unique_ptr<nxrt::gfx::Renderer> renderer;
 };
-GpuBoot g_gpu_boot;
+GpuBoot& g_gpu_boot = *new GpuBoot;   // never destroyed: the detached worker may outlive static destruction on an early exit
 
 void gpu_boot_run() {
     GpuBoot& b = g_gpu_boot;
@@ -179,16 +181,35 @@ void gpu_boot_run() {
 void gpu_boot_wait() {
     GpuBoot& b = g_gpu_boot;
     std::unique_lock<std::mutex> lk(b.mu);
+    const bool on_main = GetCurrentThreadId() == b.main_tid;
     if (!b.done) {
         const double t0 = nxrt::log_uptime();
-        b.cv.wait(lk, [&] { return b.done; });
-        NXLOG_I("boot", "gpu_thread: the game's first graphics call waited %.2f s for the device", nxrt::log_uptime() - t0);
+        // the main thread owns the window: it keeps answering its messages while the worker makes the surface and swapchain
+        while (!b.cv.wait_for(lk, std::chrono::milliseconds(10), [&] { return b.done; }))
+            if (on_main && !b.headless) {
+                lk.unlock();
+                nxrt::platform::pump_events();
+                lk.lock();
+            }
+        NXLOG_I("boot", "gpu_thread: the game's first graphics call (thread %lu%s) waited %.2f s for the device", GetCurrentThreadId(),
+                on_main ? ", main" : "", nxrt::log_uptime() - t0);
     }
     if (b.device) {
         g_gfx_device = std::move(b.device);
         g_gfx_renderer = std::move(b.renderer);
     }
-    if (b.attached || GetCurrentThreadId() != b.main_tid) return;
+    if (!on_main) {
+        // play mode's graphics half is added on the main thread; a first call from another thread waits for it (up to 2 s, in case the
+        // main thread is itself waiting on this one) so frames are not presented while the overlay and the limiter hook go in
+        if (b.gave_up) return;
+        b.cv.wait_for(lk, std::chrono::seconds(2), [&] { return b.attached_done; });
+        if (!b.attached_done && !b.gave_up) {
+            b.gave_up = true;
+            NXLOG_W("boot", "gpu_thread: thread %lu went on before the main thread attached play mode's graphics", GetCurrentThreadId());
+        }
+        return;
+    }
+    if (b.attached) return;
     b.attached = true;
     lk.unlock();
     nxrt::play::StartOptions po;
@@ -198,6 +219,11 @@ void gpu_boot_wait() {
     po.overlay = !b.headless;
     nxrt::play::attach_graphics(po);
     nxrt::boot_gpu_set_wait(nullptr);
+    {
+        std::lock_guard<std::mutex> lk2(b.mu);
+        b.attached_done = true;
+    }
+    b.cv.notify_all();
 }
 
 // The game's own files cannot be read: says so (message box, stderr, the log and ObeliskChamber_fatal.txt, which the launcher shows) and ends with
