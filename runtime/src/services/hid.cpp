@@ -625,11 +625,19 @@ uint32_t nm_initialize(ipc::Request& req, const char* what) {
     return 0;
 }
 
+// The buttons of the connected pads in the last sample (nxrt::hid::sampled_buttons): the source's poll changes its state (pulses, the
+// gyro's orientation), so other threads read this instead of polling it again.
+std::atomic<uint64_t> g_sampled_buttons{0};
+
 // The input for one sample: the source's, or the default pads (player 1 idle FullKey, handheld in handheld mode).
 InputSnapshot read_input() {
     InputSnapshot snap;
     if (auto src = nxrt::hid::input_source()) {
         src->poll(snap);
+        uint64_t b = 0;
+        for (const nxrt::hid::NpadInput& p : snap.npad)
+            if (p.connected) b |= p.buttons;
+        g_sampled_buttons.store(b, std::memory_order_relaxed);
         return snap;
     }
     snap.npad[0].connected = true;
@@ -1284,6 +1292,8 @@ void hid_set_background_sampling(bool enabled) {
 
 // ---- Joy-Con 2 mouse: the play layer's side (include/nxrt/jc2_mouse.h) -------------------------------------------------------------------
 namespace nxrt::hid {
+
+uint64_t sampled_buttons() { return nxrt::services::g_sampled_buttons.load(std::memory_order_relaxed); }
 
 namespace {
 struct PointerHandover {
