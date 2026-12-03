@@ -8,6 +8,8 @@
 //! - a replaced mod keeps its mod.ini (the parts the player switched off), and nothing is renamed to fit an order: the Mods page's
 //!   own reorder does that when the player asks for the new mod to win;
 //! - no .rar (an outside tool would run on the archive) and no remote catalogue here;
+//! - like theirs, everything a mod holds next to romfs/ and exefs/ is copied with it (a mod's own data folders, its manifest, README,
+//!   LICENSE and source): only hidden entries, `__MACOSX` and links are left out;
 //! - nothing happens while the game or Set up runs (main.rs).
 //! Like Eden's installer, a pack holding several mods installs each as its own folder.
 
@@ -25,8 +27,6 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024; // 8 GiB unpacked
 const MAX_NAME: usize = 100;
 const STAGE_PREFIX: &str = ".oc-install-";
 const MAX_DEPTH: usize = 5;
-/// Files next to romfs/ and exefs/ that belong to the mod and are copied with it.
-const COMPANIONS: &[&str] = &["mod.json", "mod.ini", "source.json", "thumb.png", "thumb.jpg", "thumb.jpeg", "thumb.webp", "readme.txt", "readme.md", "README.txt", "README.md"];
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -526,8 +526,29 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies one mod in: its romfs/ and exefs/ (named in lower case, as the game looks for them) and its companion files, into a new
-/// folder first; then a mod already there of that name is swapped out (its mod.ini kept), and the new one takes its place.
+/// What of a mod's folder is copied besides romfs/ and exefs/: every other top-level file and folder (a code mod's own data folder,
+/// mod.json, mod.ini, thumbnails, README, LICENSE, ...), except hidden entries (`.git`, our own staging folders), `__MACOSX` and links.
+/// The game and the launcher only read romfs/ and exefs/ and the manifest files, so the rest costs disk space only; but a mod that
+/// reads its own folder at run time (a DLL loading `<mod>/data/...`) works only if the folder is still there.
+fn extra_entries(src: &Path) -> Vec<(std::ffi::OsString, PathBuf, bool)> {
+    let Ok(rd) = fs::read_dir(src) else { return Vec::new() };
+    let mut out: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| {
+            let ft = e.file_type().ok()?;
+            let n = e.file_name();
+            let ns = n.to_string_lossy();
+            let is_part = ns.eq_ignore_ascii_case("romfs") || ns.eq_ignore_ascii_case("exefs");
+            (!ft.is_symlink() && !is_part && !ns.starts_with('.') && ns != "__MACOSX").then(|| (n, e.path(), ft.is_dir()))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Copies one mod in: its romfs/ and exefs/ (named in lower case, as the game looks for them) and everything else it holds (see
+/// extra_entries), into a new folder first; then a mod already there of that name is swapped out (its mod.ini kept), and the new one
+/// takes its place.
 fn install_one(mods_dir: &Path, src: &Path, name: &str) -> Result<(), String> {
     let target = mods_dir.join(name);
     let tmp = mods_dir.join(format!("{STAGE_PREFIX}new-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -538,10 +559,12 @@ fn install_one(mods_dir: &Path, src: &Path, name: &str) -> Result<(), String> {
             }
         }
         fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        for c in COMPANIONS {
-            let p = src.join(c);
-            if p.is_file() {
-                fs::copy(&p, tmp.join(c)).map_err(|e| format!("Could not copy {c}: {e}"))?;
+        for (n, p, is_dir) in extra_entries(src) {
+            if is_dir {
+                copy_tree(&p, &tmp.join(&n))?;
+            } else {
+                let k = fs::copy(&p, tmp.join(&n)).map_err(|e| format!("Could not copy {}: {e}", n.to_string_lossy()))?;
+                add_progress(k);
             }
         }
         if target.exists() {
@@ -598,8 +621,11 @@ pub fn install(mods_dir: &Path, session: &str, picks: &[Pick]) -> Result<Install
     let mut done = Vec::new();
     let mut needs_setup = false;
     let _p = ProgressScope;
-    // what install_one copies: romfs/, exefs/ (the few companion files are left out of the count)
-    let part_bytes = |src: &Path| ["romfs", "exefs"].iter().filter_map(|p| child_ci(src, p)).map(|d| stats(&d).1).sum::<u64>();
+    // what install_one copies: romfs/, exefs/ and the mod's other folders and files (for the progress bar)
+    let part_bytes = |src: &Path| {
+        let parts = ["romfs", "exefs"].iter().filter_map(|p| child_ci(src, p)).map(|d| stats(&d).1).sum::<u64>();
+        parts + extra_entries(src).iter().map(|(_, p, d)| if *d { stats(p).1 } else { fs::metadata(p).map(|m| m.len()).unwrap_or(0) }).sum::<u64>()
+    };
     set_progress("install", 0, names.iter().map(|(_, src)| part_bytes(src.as_path())).sum());
     for (name, src) in &names {
         if !(child_ci(src, "romfs").is_some() || child_ci(src, "exefs").is_some()) {
@@ -683,6 +709,53 @@ mod tests {
         assert!(mods.join("B/exefs/p.pchtxt").is_file());
         // the staging folder is gone
         assert!(fs::read_dir(&mods).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')));
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn a_mods_other_folders_and_files_are_kept() {
+        let g = tmp("keep");
+        let mods = g.join("mods");
+        let arc = g.join("Chars.zip");
+        zip_of(
+            &arc,
+            &[
+                ("Chars/romfs/data/x.bin", b"1"),
+                ("Chars/exefs/loader.dll", b"d"),
+                ("Chars/charloader/delta.jsonl", b"{}"),
+                ("Chars/charloader/data/t.bin", b"2"),
+                ("Chars/emblemweave.json", b"{}"),
+                ("Chars/LICENSE", b"gpl"),
+                ("Chars/README.md", b"hi"),
+                ("Chars/source/gen.py", b"print()"),
+                ("Chars/.git/config", b"x"),
+                ("__MACOSX/Chars/._x", b"x"),
+            ],
+        );
+        let pv = inspect(&mods, &arc).unwrap();
+        assert_eq!(pv.candidates.len(), 1);
+        let picks = vec![Pick { rel: pv.candidates[0].rel.clone(), name: "Chars".into() }];
+        install(&mods, &pv.session, &picks).unwrap();
+        let m = mods.join("Chars");
+        for f in ["romfs/data/x.bin", "exefs/loader.dll", "charloader/delta.jsonl", "charloader/data/t.bin", "emblemweave.json", "LICENSE", "README.md", "source/gen.py"] {
+            assert!(m.join(f).is_file(), "{f} kept");
+        }
+        assert!(!m.join(".git").exists());
+        assert!(!mods.join("__MACOSX").exists());
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn a_mod_with_only_romfs_and_exefs_installs_as_before() {
+        let g = tmp("plain");
+        let mods = g.join("mods");
+        let arc = g.join("Plain.zip");
+        zip_of(&arc, &[("RomFS/a/b.bin", b"1"), ("ExeFS/p.pchtxt", b"@nsobid 00"), ("mod.json", br#"{"name":"Plain"}"#), ("thumb.png", b"p")]);
+        let pv = inspect(&mods, &arc).unwrap();
+        install(&mods, &pv.session, &[Pick { rel: String::new(), name: pv.candidates[0].name.clone() }]).unwrap();
+        let mut seen: Vec<String> = fs::read_dir(mods.join("Plain")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        seen.sort();
+        assert_eq!(seen, vec!["exefs", "mod.json", "romfs", "thumb.png"]);
         let _ = fs::remove_dir_all(&g);
     }
 
