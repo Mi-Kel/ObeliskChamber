@@ -24,7 +24,9 @@
 //
 // Picking a slot for Save copies nothing: the change waits for the game's first write to a file of the save other than Global (the save
 // it then makes), so a prompt that is cancelled changes nothing. Saving to another slot copies the folder in use over it (the old
-// contents are kept as "<slot>.bak"). New Game moves to an empty folder at once, with only the Global file of the one in use.
+// contents are kept as "<slot>.bak"). New Game moves to an empty folder at once: each folder is a playthrough of its own, so the game
+// makes every file there itself, as on a first start (#292: a copied Global said the routes were done while the folder had none of their
+// Route_* files, so part 2 found no route data). [fefw] new_game_global = copy brings back the copy of the slot in use's Global.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -65,6 +67,11 @@ enum Pending { kPendNone, kPendSave };
 uint64_t g_base = 0;
 bool g_on = true, g_hooked = false, g_failed = false;
 bool g_tc_ok = false;   // [fefw] title_continue: SetCurrent is where it was expected
+bool g_ng_copy_global = false;   // [fefw] new_game_global = copy: New Game takes the Global file of the slot in use (before #292)
+bool g_diag = false;             // [fefw] diag_save: one log line per save path the game asks for
+std::atomic<int> g_diag_lines{0};
+std::string g_ng_made;           // the folder this session's last New Game moved to (its files, if any, are the game's own)
+constexpr int kDiagMaxLines = 5000;
 
 std::mutex g_mu;                 // everything below: the game's threads (the path hook) and its main thread (the menus)
 std::string g_root;              // the account save's host folder (UTF-8), known from the first path the game asks for
@@ -142,6 +149,27 @@ std::string next_free() {
         if (!has_save(b)) return b;
     }
     return "999";
+}
+// The folder New Game starts in: the lowest number with no save that is also empty (or not there), so nothing of another playthrough is in
+// it. With [fefw] new_game_global = copy, the lowest with no save (the rule before #292).
+// Two exceptions keep files of this playthrough attempt: with no save anywhere, the folder in use stays (as before; what the game wrote at
+// the title is its own), and the folder this session's last New Game moved to is taken again while it holds no save (a New Game backed
+// out of, whatever the game wrote there).
+std::string new_game_slot() {
+    if (g_ng_copy_global) return next_free();
+    if (!has_save(g_active) && scan().empty()) return g_active;
+    for (int i = 0; i < 1000; ++i) {
+        char b[8];
+        std::snprintf(b, sizeof b, "%03d", i);
+        if (b == g_ng_made && !has_save(b)) return b;
+        std::error_code ec;
+        const stdfs::path d = dir_of(b);
+        if (!stdfs::exists(d, ec) && !ec) return b;
+        ec.clear();
+        if (stdfs::is_directory(d, ec) && stdfs::is_empty(d, ec) && !ec) return b;
+    }
+    NXLOG_W(kTag, "no empty save folder from 000 to 999: the new game uses slot %s", g_active.c_str());
+    return g_active;
 }
 void set_active(const std::string& slot) {
     if (slot == g_active) return;
@@ -293,8 +321,24 @@ void apply_pending() {
 }
 
 // services::SavePathHook: "/000/..." is the slot in use. Any guest thread.
+void path_hook_slots(const std::string& host_root, std::string* path, bool write, std::string* used);
+// [fefw] diag_save: what the game asked for, the path it got and the slot in use for it.
 void path_hook(const std::string& host_root, std::string* path, bool write) {
+    if (!g_diag || g_diag_lines.load(std::memory_order_relaxed) > kDiagMaxLines) {
+        path_hook_slots(host_root, path, write, nullptr);
+        return;
+    }
+    const std::string asked = *path;
+    std::string used;
+    path_hook_slots(host_root, path, write, &used);
+    const int n = g_diag_lines.fetch_add(1, std::memory_order_relaxed);
+    if (n < kDiagMaxLines)
+        NXLOG_I(kTag, "save file: %s %s -> %s (slot %s in use)", write ? "write" : "read", asked.c_str(), path->c_str(), used.c_str());
+    else if (n == kDiagMaxLines) NXLOG_I(kTag, "save file: %d lines logged, no more ([fefw] diag_save)", kDiagMaxLines);
+}
+void path_hook_slots(const std::string& host_root, std::string* path, bool write, std::string* used) {
     std::lock_guard<std::mutex> lk(g_mu);
+    if (used) *used = g_active;   // updated below where the slot changes
     if (g_root.empty()) {
         g_root = host_root;
         // the slot of the last run, when it still holds a save; else the first that does
@@ -309,6 +353,7 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     // "/vNNN/...": slot NNN itself, whatever slot is in use (the Load list asks the game to show another slot's save)
     if (path->size() >= 5 && (*path)[1] == 'v' && slot_name(path->substr(2, 3)) && (path->size() == 5 || (*path)[5] == '/')) {
         path->erase(1, 1);
+        if (used) *used = path->substr(1, 3);
         return;
     }
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
@@ -336,6 +381,7 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
             } else NXLOG_I(kTag, "slot %s was deleted and no other slot holds a save", g_active.c_str());
         }
     }
+    if (used) *used = g_active;
     if (g_active != "000") path->replace(1, 3, g_active);
 }
 
@@ -429,7 +475,7 @@ void get_text(::Ctx* c) {
         NXLOG_I(kTag, "%s drawn: %zu slot(s) with a save, slot %s in use", names[k], n, g_active.c_str());
     }
     if ((k == kContinue || k == kDelete) && n >= 2) std::snprintf(out, sizeof g_text[0], "%.100s [Slot %s]", own, loadable().c_str());
-    else if (k == kNewGame && n >= 1) std::snprintf(out, sizeof g_text[0], "%.100s [Slot %s]", own, next_free().c_str());
+    else if (k == kNewGame && n >= 1) std::snprintf(out, sizeof g_text[0], "%.100s [Slot %s]", own, new_game_slot().c_str());
     else if (k == kSave && g_pending == kPendSave && Clock::now() <= g_deadline)
         std::snprintf(out, sizeof g_text[0], "%.100s [%sSlot %s]", own, has_save(g_target) ? "" : "New ", g_target.c_str());
     else return;
@@ -478,23 +524,28 @@ void delete_acall(::Ctx* c) {
     on_saved_slot();
     pass(c, g_base + kDeleteA);
 }
-// New Game: the next free folder, with the Global file of the slot in use, is in use from here on. Backing out leaves an empty folder
-// that the next New Game takes again; Continue goes back to the slot before it.
+// New Game: the next empty folder (new_game_slot) is in use from here on, so the game makes its files there as on a first start. A folder
+// with files but no save (a New Game backed out of before #292 left its copied Global) is passed over and left as it is. Backing out
+// leaves an empty folder that the next New Game takes again; Continue goes back to the slot before it.
+// [fefw] new_game_global = copy: the folder gets the Global file of the slot in use instead (the rule before #292).
 void newgame_acall(::Ctx* c) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
-        const std::string target = g_root.empty() ? g_active : next_free();
+        const std::string target = g_root.empty() ? g_active : new_game_slot();
         if (target != g_active) {
             const stdfs::path src = dir_of(g_active), dst = dir_of(target);
             std::error_code ec;
             stdfs::create_directories(dst, ec);
             if (ec) NXLOG_W(kTag, "cannot make slot %s (%s): the new game uses slot %s", target.c_str(), ec.message().c_str(), g_active.c_str());
             else {
-                if (stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec)) stdfs::copy_file(src / "Global", dst / "Global", ec);
+                if (g_ng_copy_global && stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec))
+                    stdfs::copy_file(src / "Global", dst / "Global", ec);
                 if (has_save(g_active)) g_before_new = g_active;
                 set_active(target);
-                NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
+                g_ng_made = target;
+                NXLOG_I(kTag, "New Game: slot %s in use (%s)", target.c_str(),
+                        g_ng_copy_global ? "with the Global file of the slot before, [fefw] new_game_global = copy" : "empty: the game makes its files");
             }
         }
     }
@@ -765,6 +816,10 @@ void saveslot_install(uint64_t base) {
     if (!g_on) return;
     const std::string slot = config_get_str("fefw", "save_slot", "000");
     if (slot_name(slot)) g_active = slot;
+    const std::string ngg = config_get_str("fefw", "new_game_global", "empty");
+    g_ng_copy_global = ngg == "copy";
+    if (ngg != "copy" && ngg != "empty") NXLOG_W(kTag, "[fefw] new_game_global = %s is not known: empty", ngg.c_str());
+    g_diag = config_get_bool("fefw", "diag_save", false);
     services::set_save_path_hook(&path_hook);      // before the game mounts its save data
 }
 
