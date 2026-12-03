@@ -169,7 +169,7 @@ void set_active(const std::string& slot) {
 }
 // ---- notes (#277) ---------------------------------------------------------------------------------------------------------------------
 constexpr const char* kNoteFile = "note.txt";
-constexpr const char* kHeroFile = "hero.txt";   // the name the player gave the hero in this slot's playthrough (hero_named)
+constexpr const char* kHeroFile = "hero.txt";   // the name the player gave the hero in this slot's playthrough (keep_hero_name)
 // UTF-8 cut to at most n bytes without splitting a character.
 std::string utf8_cut(std::string s, size_t n) {
     if (s.size() <= n) return s;
@@ -517,6 +517,53 @@ void apply_pending() {
     set_active(target);
 }
 
+// The name the player gave the hero, as the game holds it: one std::string (libc++) at main + 0x2243348, filled by the naming scene
+// (0x7100c12480, after the game's keyboard; an empty answer gives the default name, MPID_Ishmal) and loaded back with a save. Empty
+// before the naming scene. Read when the game writes its save and kept beside it as hero.txt (one line), so that slot's rows on his route
+// show it; a save from before the naming scene writes none. g_mu held.
+// After New Game the string may still hold the playthrough played before it (the game may clear it only at its naming scene): it is
+// trusted again once a save sees it empty or different from what it held at New Game, or after a Continue / Load.
+constexpr uint64_t kHeroName = 0x2243348;
+bool g_hero_trusted = true;
+std::string g_hero_at_new_game;
+std::string hero_in_memory() {
+    const uint64_t at = g_base + kHeroName;
+    uint8_t b0 = 0;
+    if (!g_base || !rd(at, &b0)) return {};
+    std::string name;
+    if (b0 & 1) {      // long form: capacity | 1, size, data
+        uint64_t size = 0, data = 0;
+        if (!rd(at + 8, &size) || !rd(at + 16, &data) || size == 0 || size > 256 || !mem::is_mapped(data, size)) return {};
+        name.assign(reinterpret_cast<const char*>(data), static_cast<size_t>(size));
+    } else {           // short form: size * 2, then the characters in place
+        const size_t size = b0 >> 1;
+        if (size == 0 || size > 22) return {};
+        name.assign(reinterpret_cast<const char*>(at + 1), size);
+    }
+    return clean_note(name);
+}
+void keep_hero_name() {
+    if (!g_base || g_root.empty()) return;
+    const std::string name = hero_in_memory();
+    if (!g_hero_trusted) {
+        if (!name.empty() && name == g_hero_at_new_game) return;   // still the playthrough before New Game's: this slot shows the default
+        g_hero_trusted = true;
+        NXLOG_I(kTag, "the hero's name is this playthrough's from here on (slot %s)", g_active.c_str());
+    }
+    if (name.empty()) return;          // before the naming scene; a slot keeps a name it already has
+    const stdfs::path f = dir_of(g_active) / kHeroFile;
+    {
+        std::ifstream in(f, std::ios::binary);
+        std::string line;
+        if (in && std::getline(in, line) && clean_note(line) == name) return;   // unchanged
+    }
+    std::error_code ec;
+    stdfs::create_directories(dir_of(g_active), ec);
+    std::ofstream out(f, std::ios::binary | std::ios::trunc);
+    out << name << "\n";
+    if (out) NXLOG_I(kTag, "the hero's name in slot %s: \"%s\"", g_active.c_str(), name.c_str());
+}
+
 // services::SavePathHook: "/000/..." is the slot in use. Any guest thread.
 void path_hook(const std::string& host_root, std::string* path, bool write) {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -554,6 +601,7 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
         g_before_new.clear();        // the slot in use is the one to stay with
+        keep_hero_name();
     }
     if (write) {
         g_cache_ok = false;
@@ -704,6 +752,7 @@ void step_prev(::Ctx* c) { step(c, -1); }
 
 void on_saved_slot() {
     std::lock_guard<std::mutex> lk(g_mu);
+    g_hero_trusted = true;              // Continue / Delete: the name comes back from the slot's own save
     g_pending = kPendNone;
     g_load_slot.clear();
     back_to_saved();
@@ -732,6 +781,8 @@ void newgame_acall(::Ctx* c) {
         g_pending = kPendNone;
         g_load_slot.clear();
         const std::string target = g_root.empty() ? g_active : next_free();
+        g_hero_trusted = false;                          // the name in memory is the last playthrough's until shown otherwise
+        g_hero_at_new_game = hero_in_memory();
         if (!g_root.empty() && !has_save(target)) {      // a new playthrough: the hero is "Eshmel" again until it names him
             std::error_code ec;
             stdfs::remove(dir_of(target) / kHeroFile, ec);
@@ -972,6 +1023,7 @@ void prompt_yes(::Ctx* c) {
             g_pending = kPendNone;
             g_before_new.clear();
             set_active(g_load_slot);
+            g_hero_trusted = true;      // the name comes back from that slot's save
             NXLOG_I(kTag, "Load: yes, slot %s in use", g_load_slot.c_str());
         }
         g_load_slot.clear();
@@ -1066,23 +1118,6 @@ void patch(uint64_t vt, int slot, uint64_t thunk) {
 }
 }  // namespace
 
-// The game's keyboard answered (services_api.h swkbdui::set_result_hook): in this game that is the hero's naming scene (0x7100c12480 calls
-// the game's keyboard wrapper 0x7100cfa100; an empty answer gives the default name, MPID_Ishmal), so the name is kept
-// in the slot in use, where it stays with the playthrough (it is copied with the save to another slot, and removed with it). The game
-// writes the name into its own save too, but in a compressed record we do not read.
-void hero_named(const services::swkbdui::Request& r, const std::string& text) {
-    const std::string name = clean_note(text);
-    if (config_has("applet", "swkbd_text")) return;   // a test run's fixed answer, not a name the player chose
-    std::lock_guard<std::mutex> lk(g_mu);
-    if (g_root.empty() || name.empty()) return;       // empty: the game names him with its default
-    std::error_code ec;
-    stdfs::create_directories(dir_of(g_active), ec);
-    std::ofstream out(dir_of(g_active) / kHeroFile, std::ios::binary | std::ios::trunc);
-    out << name << "\n";
-    if (out) NXLOG_I(kTag, "the hero is named \"%s\" in slot %s (keyboard header \"%s\")", name.c_str(), g_active.c_str(), r.header.c_str());
-    else NXLOG_W(kTag, "cannot keep the hero's name in slot %s", g_active.c_str());
-    g_written_at = Clock::now();
-}
 void saveslot_install(uint64_t base) {
     g_base = base;
     g_on = config_get_bool("fefw", "save_slots", true);
@@ -1091,7 +1126,6 @@ void saveslot_install(uint64_t base) {
     if (slot_name(slot)) g_active = slot;
     g_notes = config_get_bool("fefw", "save_notes", true);
     services::set_save_path_hook(&path_hook);      // before the game mounts its save data
-    services::swkbdui::set_result_hook(&hero_named);
 }
 
 // Main thread, once per frame: hooks the entries once the game's data is there and is the build the addresses are for.

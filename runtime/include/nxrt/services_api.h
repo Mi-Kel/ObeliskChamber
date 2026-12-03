@@ -51,12 +51,6 @@ bool ask(const Request& r, std::string* text);
 // For the keyboard: the open question's id (0 = none), with *r set when there is one; answer() closes it (a stale id is ignored).
 uint64_t pending(Request* r);
 void answer(uint64_t id, bool ok, const std::string& text);
-// Told of every text the game's own keyboard requests end with (OK, after the game's text check accepted it; not a cancel), whichever way
-// the text came (the on-screen keyboard, [applet] swkbd_text, the initial text). On the thread that finishes the applet, with the applet
-// state's lock held: keep it short and do not call into the applets. nullptr removes it. For a game module (a name the player chose).
-using ResultHook = void (*)(const Request& r, const std::string& text);
-void set_result_hook(ResultHook hook);
-ResultHook result_hook();
 }  // namespace swkbdui
 
 // ---- vi (vi_nv.cpp)----------------------------------------------------------------------------------------------------------------
