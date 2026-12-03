@@ -1066,13 +1066,15 @@ void patch(uint64_t vt, int slot, uint64_t thunk) {
 }
 }  // namespace
 
-// The game's keyboard answered (services_api.h swkbdui::set_result_hook): in this game that is the hero's naming scene, so the name is kept
+// The game's keyboard answered (services_api.h swkbdui::set_result_hook): in this game that is the hero's naming scene (0x7100c12480 calls
+// the game's keyboard wrapper 0x7100cfa100; an empty answer gives the default name, MPID_Ishmal), so the name is kept
 // in the slot in use, where it stays with the playthrough (it is copied with the save to another slot, and removed with it). The game
 // writes the name into its own save too, but in a compressed record we do not read.
 void hero_named(const services::swkbdui::Request& r, const std::string& text) {
     const std::string name = clean_note(text);
+    if (config_has("applet", "swkbd_text")) return;   // a test run's fixed answer, not a name the player chose
     std::lock_guard<std::mutex> lk(g_mu);
-    if (g_root.empty() || name.empty()) return;
+    if (g_root.empty() || name.empty()) return;       // empty: the game names him with its default
     std::error_code ec;
     stdfs::create_directories(dir_of(g_active), ec);
     std::ofstream out(dir_of(g_active) / kHeroFile, std::ios::binary | std::ios::trunc);
