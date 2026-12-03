@@ -688,6 +688,25 @@ void hook_portrait_diag(::Ctx* c, uint64_t, void*) {
         std::fflush(f);
     }
     diag_dump("pane", pane, 64);
+    // The Picture's material (+0xd8) holds its texture maps at +0x18: entries of 16 bytes, the second word a TextureInfo pointer (the first
+    // test showed the talk face's map 0 swapped for the Spine texture after the first frame). Dump each TextureInfo and what it points to.
+    if (const uint64_t mat = rdv<uint64_t>(pane + 0xd8); diag_ptr(mat)) {
+        if (const uint64_t maps = rdv<uint64_t>(mat + 0x18); diag_ptr(maps)) {
+            for (int t = 0; t < 2; ++t) {
+                const uint64_t ti = rdv<uint64_t>(maps + 16 * t + 8);
+                if (!diag_ptr(ti)) continue;
+                char what[40];
+                std::snprintf(what, sizeof what, "texmap %d info ->", t);
+                diag_dump(what, ti, 32);
+                for (int j = 0; j < 32; ++j) {
+                    const uint64_t p2 = rdv<uint64_t>(ti + 8 * j);
+                    if (!diag_ptr(p2) || p2 - ws().base < 0x3000000) continue;
+                    std::snprintf(what, sizeof what, "  texmap %d info+0x%x ->", t, 8 * j);
+                    diag_dump(what, p2, 32);
+                }
+            }
+        }
+    }
     int n1 = 0;
     for (int i = 0; i < 40 && n1 < 10; ++i) {
         const uint64_t p1 = rdv<uint64_t>(pane + 0x60 + 8 * i);
