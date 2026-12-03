@@ -38,7 +38,7 @@ Read this before proposing or changing anything. It says what the project is, th
 - **2-hour soak (laptop, Nov 28, master 5f991b6):** flat over the session. Walk scenes held 59.1–59.4 fps with 1% lows of 43.6–46.0. Heap commit reached 5,205 MiB by minute 40 and stayed; 3,653 MiB was in RAM at the end. The working set peaked at 7,468 MiB. 1,018 hitches over the 2 hours (about 170 per 20 minutes), mostly at loads: file reads plus staging, and pool copies; 166 of them had no tracked cause.
 
 ## 3. Tried — don't propose again without a new reason
-Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `cpu_small`, the feedback-loop layout, `heap_pretouch`) are not in master's code; their branches hold them.
+Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `cpu_small`, the feedback-loop layout, `heap_pretouch`) are not in master's code; their branches hold them. The no-gain switches `wake_after_unlock`, `per_object_wakes` and `prep_ahead` were removed from master (Dec 2026); git history holds them.
 
 | Idea | Result |
 |---|---|
