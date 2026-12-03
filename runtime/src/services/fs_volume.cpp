@@ -603,6 +603,62 @@ uint64_t Volume::used_bytes() {
     return p_->used("/");
 }
 
+int Volume::move_pending(const std::string& from, const std::string& to) {
+    if (!journal_ || read_only_) return 0;
+    if (from == "/" || to == "/" || from == to) return -1;
+    auto inside = [](const std::string& path, const std::string& dir) {   // `path` is `dir` or below it
+        return path.compare(0, dir.size(), dir) == 0 && (path.size() == dir.size() || path[dir.size()] == '/');
+    };
+    if (inside(to, from) || inside(from, to)) return -1;
+    Impl& s = *p_;
+    std::lock_guard<std::mutex> lk(s.mu);
+    std::error_code ec;
+    // `to` starts from its committed state
+    stdfs::remove_all(s.wpath(to), ec);
+    for (auto it = s.tomb.begin(); it != s.tomb.end();) it = inside(*it, to) ? s.tomb.erase(it) : std::next(it);
+    // deletions below `from` become deletions below `to`
+    std::vector<std::string> moved_tombs;
+    for (auto it = s.tomb.begin(); it != s.tomb.end();) {
+        if (inside(*it, from)) {
+            moved_tombs.push_back(to + it->substr(from.size()));
+            it = s.tomb.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const std::string& t : moved_tombs)
+        if (s.committed_visible(t)) s.tomb.insert(t);
+    // files written below `from`, one by one: a file the game still holds open can be renamed (open_host shares delete), the folder
+    // holding it cannot
+    const stdfs::path wf = s.wpath(from), wt = s.wpath(to);
+    int n = 0;
+    if (!stdfs::exists(wf, ec)) return 0;
+    std::vector<stdfs::path> files, dirs;
+    for (stdfs::recursive_directory_iterator it(wf, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        (it->is_directory(e2) ? dirs : files).push_back(stdfs::relative(it->path(), wf, e2));
+    }
+    if (ec) return -1;
+    stdfs::create_directories(wt, ec);
+    for (const stdfs::path& d : dirs) stdfs::create_directories(wt / d, ec);
+    for (const stdfs::path& f : files) {
+        std::error_code e2;
+        stdfs::rename(wf / f, wt / f, e2);
+        if (e2) {   // fall back to a copy; the original then goes when `from`'s work folder is dropped below
+            e2.clear();
+            stdfs::copy_file(wf / f, wt / f, stdfs::copy_options::overwrite_existing, e2);
+            if (e2) {
+                NXLOG_E("fs", "moving the pending %s/%s to %s failed: %s", from.c_str(), to_u8(f).c_str(), to.c_str(), e2.message().c_str());
+                return -1;
+            }
+        }
+        n++;
+    }
+    stdfs::remove_all(wf, ec);   // `from` reads its committed state again
+    if (stdfs::exists(wf, ec)) NXLOG_W("fs", "pending changes below %s were copied to %s but some stay (a file held open)", from.c_str(), to.c_str());
+    return n;
+}
+
 uint32_t Volume::commit() {
     if (!p_->journal) return 0;
     if (read_only_) return 0;

@@ -328,3 +328,43 @@ NXTEST(journal_space_accounting) {
     CHECK_EQ(v.delete_file("/f"), 0u);
     CHECK_EQ(v.used_bytes(), 0u);
 }
+
+// move_pending (save slots, #292): the save moves to another folder while the game writes it. The uncommitted writes and deletions of
+// the folder left go to the new one; the folder left keeps its committed state; a file still open keeps writing into its new place.
+NXTEST(journal_move_pending) {
+    TempDir t("movepending");
+    {
+        Volume v(t.root("save"), true, false, 0);
+        CHECK(v.create_dir("/001") == 0);
+        CHECK(put(v, "/001/Global", "old global"));
+        CHECK(put(v, "/001/Auto", "old auto"));
+        CHECK(put(v, "/001/Route_A", "route a"));
+        CHECK(put(v, "/001/Gone", "gone"));
+        CHECK(v.commit() == 0);
+    }
+    Volume v(t.root("save"), true, false, 0);
+    std::shared_ptr<VFile> held;
+    CHECK(v.open_file("/001/Global", kModeWrite | kModeAppend, &held) == 0);   // the game writes Global and keeps it open
+    CHECK(held->write(0, "new", 3) == 0);
+    CHECK(v.delete_file("/001/Gone") == 0);
+    // the slot module copies the committed folder, then hands the pending changes over
+    stdfs::copy(t.p / "save" / "001", t.p / "save" / "002", stdfs::copy_options::recursive);
+    CHECK(put(v, "/002/Stale", "dropped"));                                      // pending under the target: dropped
+    CHECK_EQ(v.move_pending("/001", "/002"), 1);
+    CHECK(held->write(3, " global", 7) == 0);
+    held->set_size(10);
+    held.reset();
+    CHECK(put(v, "/002/Auto", "new auto", false));
+    CHECK_EQ(read_all(v, "/001/Global"), std::string("old global"));            // the slot left reads its committed state
+    CHECK(names_are(v, "/001", {"Auto", "Global", "Gone", "Route_A"}));
+    CHECK(names_are(v, "/002", {"Auto", "Global", "Route_A"}));
+    CHECK(v.commit() == 0);
+    CHECK_EQ(read_all(v, "/002/Global"), std::string("new global"));
+    CHECK_EQ(read_all(v, "/002/Auto"), std::string("new auto"));
+    CHECK_EQ(read_all(v, "/002/Route_A"), std::string("route a"));
+    CHECK_EQ(read_all(v, "/001/Global"), std::string("old global"));
+    CHECK_EQ(read_all(v, "/001/Auto"), std::string("old auto"));
+    CHECK(stdfs::exists(t.p / "save" / "001" / "Gone"));
+    CHECK(!stdfs::exists(t.p / "save" / "002" / "Gone"));
+    CHECK_EQ(v.move_pending("/001", "/001/x"), -1);                               // into itself
+}

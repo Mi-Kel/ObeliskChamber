@@ -979,6 +979,20 @@ void fs_reset() {
 
 void set_save_path_hook(SavePathHook hook) { g_save_path_hook.store(hook); }
 
+int save_move_pending(const std::string& host_root, const std::string& from, const std::string& to) {
+    std::shared_ptr<Volume> v;
+    {
+        std::lock_guard<std::mutex> lk(st().mu);
+        for (const auto& kv : st().saves) {
+            const auto u8root = root_of(kv.first).u8string();
+            if (std::string(u8root.begin(), u8root.end()) != host_root) continue;
+            v = kv.second.lock();
+            break;
+        }
+    }
+    return v ? v->move_pending(from, to) : 0;
+}
+
 bool read_romfs_file(const std::string& path, std::vector<uint8_t>& out, uint64_t max_bytes) {
     out.clear();
     const std::shared_ptr<fs::RomfsImage> img = rom_image();
