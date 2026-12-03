@@ -243,7 +243,17 @@ SaveInfo read_info(const stdfs::path& file) {
     v.ok = v.minutes < 60 && v.seconds < 60 && v.month >= 1 && v.month <= 12 && v.day >= 1 && v.day <= 31 && v.hour < 24 && v.minute < 60;
     return v;
 }
-// "Kai 1-6": the route's name is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"); without one, "Ch. 1-6".
+// The route's name as the game shows it, from the short name in the save's file names ("Kai" in Chapter_Kai_1_6). A short name not in the
+// table is shown as it is. Eshmel's is the default name: the save files are named before the player picks one.
+const char* route_name(const std::string& who) {
+    static const struct { const char* file; const char* shown; } kNames[] = {
+        {"Kai", "Cai"}, {"Diet", "Dietrich"}, {"Ism", "Eshmel"},
+    };
+    for (const auto& n : kNames)
+        if (who == n.file) return n.shown;
+    return who.c_str();
+}
+// "Cai 1-6": the route's name is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"); without one, "Ch. 1-6".
 std::string chapter_name(const std::string& slot, const SaveInfo& v) {
     char want[24], buf[64];
     std::snprintf(want, sizeof want, "_%d_%d", v.part, v.chapter);
@@ -254,7 +264,7 @@ std::string chapter_name(const std::string& slot, const SaveInfo& v) {
             continue;
         const std::string who = name.substr(8, name.size() - 8 - std::strlen(want));
         if (who.empty() || who.find('_') != std::string::npos) continue;
-        std::snprintf(buf, sizeof buf, "%.20s %d-%d", who.c_str(), v.part, v.chapter);
+        std::snprintf(buf, sizeof buf, "%.20s %d-%d", route_name(who), v.part, v.chapter);
         return buf;
     }
     std::snprintf(buf, sizeof buf, "Ch. %d-%d", v.part, v.chapter);
@@ -290,7 +300,7 @@ std::string describe_by_files(const std::string& slot) {
         int a = 0, b = 0;
         if (std::sscanf(name.c_str(), "Chapter_%23[A-Za-z]_%d_%d", who, &a, &b) == 3) {
             char buf[48];
-            std::snprintf(buf, sizeof buf, "%s %d-%d", who, a, b);
+            std::snprintf(buf, sizeof buf, "%s %d-%d", route_name(who), a, b);
             chapter = buf;
         } else chapter = name.substr(8);
     }
