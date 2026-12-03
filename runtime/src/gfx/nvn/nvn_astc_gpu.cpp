@@ -1805,6 +1805,14 @@ bool astc_gpu_skip_entries() {
 
 bool astc_gpu_work() { return S().work.load(std::memory_order_relaxed) != 0; }
 
+void astc_gpu_pending_textures(std::unordered_set<const Texture*>& out) {
+    State& s = S();
+    for (const Work& w : s.q)
+        if (w.t) out.insert(w.t.get());
+    for (const AsyncCtx& c : s.actx)
+        if (c.st == AsyncCtx::Launched && c.t) out.insert(c.t.get());
+}
+
 AstcGpu astc_gpu_upload(Texture* t, Frame& f, PreparedTexture& prep, gfx::Buffer& staged) {
     State& s = S();
     if (!t || !prep.gpu_astc || s.st.load(std::memory_order_acquire) != 1 || s.handoff.load(std::memory_order_acquire)) return AstcGpu::Failed;

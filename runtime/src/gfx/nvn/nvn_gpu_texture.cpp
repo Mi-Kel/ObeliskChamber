@@ -2741,11 +2741,16 @@ void tex_residency_tick(Frame& f) {
     const bool cooldown = resid_pressure_pacing() && pct < 96;
     std::unordered_set<const Texture*> reg;
     pool_registered_textures(reg);
+    // A texture whose GPU transcode is still queued or in flight keeps its levels: the transcode's regions and copies were planned for
+    // them, and a demoted image (same TexGpu, fewer levels, a new drop) would take them on the wrong mips or out of bounds.
+    std::unordered_set<const Texture*> transcoding;
+    astc_gpu_pending_textures(transcoding);
     std::vector<std::pair<uint32_t, Texture*>> cand;
     for (const Texture* ct : reg) {
         Texture* t = const_cast<Texture*>(ct);
         const TexGpu* g = t->gpu;
         if (!demotable(t, g)) continue;
+        if (!transcoding.empty() && transcoding.count(ct)) continue;
         if (cooldown && g->promoted_ms && now - g->promoted_ms < kPromoteCooldownMs) continue;   // made whole again a moment ago
         const uint32_t age = now - g->seen_ms.load(std::memory_order_relaxed);
         if (age < idle_ms || age > 0x80000000u) continue;

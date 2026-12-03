@@ -24,6 +24,7 @@
 // Tests: tests/gfx/test_nvn_astc_gpu.cpp; [nvn] astc_gpu_probe, astc_gpu_fail_test and astc_gpu_slow (docs/CONFIG.md).
 #pragma once
 #include <cstdint>
+#include <unordered_set>
 #include <vector>
 
 #include <volk.h>
@@ -121,6 +122,9 @@ AstcGpu astc_gpu_upload(Texture* t, Frame& f, PreparedTexture& prep, gfx::Buffer
 bool astc_gpu_work();
 // Render thread, no pass open: once per present, records queued transcodes within the budget.
 void astc_gpu_pump(Frame& f);
+// Render thread: adds every texture with a transcode still to land (queued, or a pass in flight on the async queue). Their regions were
+// planned for the image's levels as they are now, so the image must keep them until then (texture residency's demotion skips these).
+void astc_gpu_pending_textures(std::unordered_set<const Texture*>& out);
 void astc_gpu_shutdown();          // device idle: frees the pipelines and buffers; astc_gpu_start builds them again
 
 // nvn_gpu_texture.cpp: copies buffer regions into the image of t (as an upload does) and leaves it sampled. False: t has no usable image.
