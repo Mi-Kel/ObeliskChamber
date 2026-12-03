@@ -325,6 +325,14 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         return;
     }
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
+    // While the game's Continue prompt shows another slot's save for the Load list (g_load_slot), its other reads of "000" go to that
+    // slot too: the prompt is handed "vNNN/Auto", but what it shows beside it (the character, the routes done) comes from the save's
+    // other files, which it reads through the game's fixed "000" paths and so got from the slot in use (#277). Reads only.
+    if (!write && !g_load_slot.empty() && g_load_slot != g_active && path->size() > 4) {
+        if (log) NXLOG_I(kTag, "save read %s goes to slot %s (the Load list's prompt)", path->c_str(), g_load_slot.c_str());
+        path->replace(1, 3, g_load_slot);
+        return;
+    }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
         if (g_pending != kPendNone) apply_pending();
         g_before_new.clear();        // the slot in use is the one to stay with
