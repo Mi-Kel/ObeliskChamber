@@ -988,6 +988,7 @@ struct Full {
     float n = 0.0f;            // layout pixels added on the left
     GuestFn rtti_orig = nullptr;
     bool wrapped = false;
+    std::atomic<bool> tried{false};   // the wrap was attempted (full_try_wrap)
     uint32_t hook = 0;
     std::mutex mu;
     struct Region {
@@ -1098,9 +1099,24 @@ bool capture_size(uint64_t info, int* w, int* h) {
     return *w > 0 && *h > 0;
 }
 
+// Wraps the region's getRTTI through the function table, once main's functions are in it (the first picture hook call, on the game's thread).
+void full_try_wrap() {
+    Full& F = fl();
+    if (F.tried.load(std::memory_order_relaxed) || F.tried.exchange(true)) return;
+    const uint64_t at = ws().base + kRegionGetRtti;
+    if (!(F.rtti_orig = fn_lookup(at))) {
+        NXLOG_W(kTag, "[fefw] portrait_full: the function 0x%llx is not in this build: the capture is not widened, so the picture is not either",
+                static_cast<unsigned long long>(kRegionGetRtti));
+        return;
+    }
+    fn_register(at, &full_rtti_wrap);
+    F.wrapped = true;
+    NXLOG_I(kTag, "portrait_full: the talk capture's region is widened through 0x%llx (function table)", static_cast<unsigned long long>(kRegionGetRtti));
+}
+
 void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     Full& F = fl();
-    const uint64_t pane = c->x[19];
+    full_try_wrap();    const uint64_t pane = c->x[19];
     if (!pane || !mem::is_mapped(pane, 0x100) || !pane_named(pane, "Face")) return;
     const float pw = rdv<float>(pane + kPaneSize), ph = rdv<float>(pane + kPaneSize + 4);
     const float wide_w = 580.0f + F.n;
@@ -1233,17 +1249,13 @@ void portrait_install(uint64_t base) {
         const Wide& w = ws();
         const int cap = w.active ? static_cast<int>(std::floor(960.0 * (static_cast<double>(w.k) - 1.0))) : 0;
         const int n = std::min(want, cap);
-        const uint64_t at = base + kRegionGetRtti;
         if (n <= 0) {
             NXLOG_I(kTag, "[fefw] portrait_full = %d: no margin left of the 16:9 picture (%s): off", want,
                     w.active ? "too narrow" : "the output is 16:9 or [fefw] ultrawide is off");
-        } else if (!(fl().rtti_orig = fn_lookup(at))) {
-            NXLOG_W(kTag, "[fefw] portrait_full: the function 0x%llx is not in this build: off", static_cast<unsigned long long>(kRegionGetRtti));
         } else {
+            // the function table is filled when main is loaded, after this runs: the getRTTI wrap is made by the picture hook's first call
             ws().base = base;
             fl().n = static_cast<float>(n);
-            fn_register(at, &full_rtti_wrap);
-            fl().wrapped = true;
             fl().hook = hook_add_inline(base + kPictureCalc, &hook_portrait_full);
             NXLOG_I(kTag, "[fefw] portrait_full = %d: talk portraits show %d layout pixels more on the left (capped at the %d of the ultrawide margin)",
                     want, n, cap);
@@ -1266,6 +1278,7 @@ void wide_remove() {
     Full& F = fl();   // [fefw] portrait_full
     if (F.hook) hook_remove(F.hook), F.hook = 0;
     if (F.wrapped) fn_register(w.base + kRegionGetRtti, F.rtti_orig), F.wrapped = false;   // rtti_orig stays for a call already in the wrap
+    F.tried = false;
 }
 
 WideInfo wide_info() {
