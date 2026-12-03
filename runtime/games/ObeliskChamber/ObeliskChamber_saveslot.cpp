@@ -169,6 +169,7 @@ void set_active(const std::string& slot) {
 }
 // ---- notes (#277) ---------------------------------------------------------------------------------------------------------------------
 constexpr const char* kNoteFile = "note.txt";
+constexpr const char* kHeroFile = "hero.txt";   // the name the player gave the hero in this slot's playthrough (hero_named)
 // UTF-8 cut to at most n bytes without splitting a character.
 std::string utf8_cut(std::string s, size_t n) {
     if (s.size() <= n) return s;
@@ -376,6 +377,20 @@ std::string route_name(const std::string& code) {
     return code;
 }
 
+// The hero's route ("Ism") reads the name the player gave him in this slot's playthrough, once there is one (hero.txt); before the naming
+// scene, and in a slot from before this was kept, the game's default name.
+std::string slot_route_name(const std::string& slot, const std::string& code) {
+    if (code.size() == 3 && std::tolower(static_cast<unsigned char>(code[0])) == 'i' && std::tolower(static_cast<unsigned char>(code[1])) == 's' &&
+        std::tolower(static_cast<unsigned char>(code[2])) == 'm') {
+        std::ifstream f(dir_of(slot) / kHeroFile, std::ios::binary);
+        std::string line;
+        if (f && std::getline(f, line)) {
+            const std::string name = clean_note(line);
+            if (!name.empty()) return name;
+        }
+    }
+    return route_name(code);
+}
 // "<name> 1-6": the route is the one in the slot's chapter file for that part and chapter ("Chapter_Kai_1_6"), named as the game names it;
 // without such a file, "Ch. 1-6".
 std::string chapter_name(const std::string& slot, const SaveInfo& v) {
@@ -388,7 +403,7 @@ std::string chapter_name(const std::string& slot, const SaveInfo& v) {
             continue;
         const std::string who = name.substr(8, name.size() - 8 - std::strlen(want));
         if (who.empty() || who.find('_') != std::string::npos) continue;
-        std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(route_name(who), 24).c_str(), v.part, v.chapter);
+        std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(slot_route_name(slot, who), 24).c_str(), v.part, v.chapter);
         return buf;
     }
     std::snprintf(buf, sizeof buf, "Ch. %d-%d", v.part, v.chapter);
@@ -424,7 +439,7 @@ std::string describe_by_files(const std::string& slot) {
         int a = 0, b = 0;
         if (std::sscanf(name.c_str(), "Chapter_%23[A-Za-z]_%d_%d", who, &a, &b) == 3) {
             char buf[64];
-            std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(route_name(who), 24).c_str(), a, b);
+            std::snprintf(buf, sizeof buf, "%s %d-%d", utf8_cut(slot_route_name(slot, who), 24).c_str(), a, b);
             chapter = buf;
         } else chapter = name.substr(8);
     }
@@ -552,6 +567,7 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         else if (g_had_save) {
             std::error_code ec;
             stdfs::remove(dir_of(g_active) / kNoteFile, ec);   // the note goes with the save
+            stdfs::remove(dir_of(g_active) / kHeroFile, ec);   // and so does the hero's name
             g_had_save = false;
             const std::vector<std::string> all = scan();
             if (!all.empty()) {
@@ -716,6 +732,10 @@ void newgame_acall(::Ctx* c) {
         g_pending = kPendNone;
         g_load_slot.clear();
         const std::string target = g_root.empty() ? g_active : next_free();
+        if (!g_root.empty() && !has_save(target)) {      // a new playthrough: the hero is "Eshmel" again until it names him
+            std::error_code ec;
+            stdfs::remove(dir_of(target) / kHeroFile, ec);
+        }
         if (target != g_active) {
             const stdfs::path src = dir_of(g_active), dst = dir_of(target);
             std::error_code ec;
@@ -1046,6 +1066,21 @@ void patch(uint64_t vt, int slot, uint64_t thunk) {
 }
 }  // namespace
 
+// The game's keyboard answered (services_api.h swkbdui::set_result_hook): in this game that is the hero's naming scene, so the name is kept
+// in the slot in use, where it stays with the playthrough (it is copied with the save to another slot, and removed with it). The game
+// writes the name into its own save too, but in a compressed record we do not read.
+void hero_named(const services::swkbdui::Request& r, const std::string& text) {
+    const std::string name = clean_note(text);
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_root.empty() || name.empty()) return;
+    std::error_code ec;
+    stdfs::create_directories(dir_of(g_active), ec);
+    std::ofstream out(dir_of(g_active) / kHeroFile, std::ios::binary | std::ios::trunc);
+    out << name << "\n";
+    if (out) NXLOG_I(kTag, "the hero is named \"%s\" in slot %s (keyboard header \"%s\")", name.c_str(), g_active.c_str(), r.header.c_str());
+    else NXLOG_W(kTag, "cannot keep the hero's name in slot %s", g_active.c_str());
+    g_written_at = Clock::now();
+}
 void saveslot_install(uint64_t base) {
     g_base = base;
     g_on = config_get_bool("fefw", "save_slots", true);
@@ -1054,6 +1089,7 @@ void saveslot_install(uint64_t base) {
     if (slot_name(slot)) g_active = slot;
     g_notes = config_get_bool("fefw", "save_notes", true);
     services::set_save_path_hook(&path_hook);      // before the game mounts its save data
+    services::swkbdui::set_result_hook(&hero_named);
 }
 
 // Main thread, once per frame: hooks the entries once the game's data is there and is the build the addresses are for.

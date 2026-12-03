@@ -2,6 +2,7 @@
 // The software keyboard's question to the player (am.cpp, swkbdui in services_api.h). The applet's host thread posts the request and waits;
 // the overlay (gfx/overlay.cpp) draws an on-screen keyboard inside the game window and answers. No second OS window: the old native prompt
 // lost its keys under Wine/Proton (issue #29), and a pop-up does not get focus in gamescope at all.
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 
@@ -55,5 +56,11 @@ void answer(uint64_t id, bool ok, const std::string& text) {
     }
     s.cv.notify_all();
 }
+
+namespace {
+std::atomic<ResultHook> g_result_hook{nullptr};
+}
+void set_result_hook(ResultHook hook) { g_result_hook.store(hook); }
+ResultHook result_hook() { return g_result_hook.load(); }
 
 }  // namespace nxrt::services::swkbdui

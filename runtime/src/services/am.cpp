@@ -739,6 +739,8 @@ void swkbd_submit(AppletState& a, uint32_t result) {
     auto out = std::make_shared<Bytes>(kSwkbdOutputSize, uint8_t{0});
     std::memcpy(out->data(), &result, 4);
     if (result == kSwkbdResultOk) put_text(out->data() + 4, kSwkbdStringSize, a.text, a.utf8);
+    if (result == kSwkbdResultOk)
+        if (const swkbdui::ResultHook h = swkbdui::result_hook()) h(a.req, utf16_to_utf8(a.text));
     push_out(a, out);
     applet_finish(a);
 }
