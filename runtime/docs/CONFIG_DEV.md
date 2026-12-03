@@ -215,7 +215,7 @@ Answers to services and SVCs the game rarely needs, kept for new games and bring
 
 ## Not used by Fortune's Weave
 
-Read by the shared runtime for the games it came from (Metroid Prime Remastered's frame-step hooks). Fortune's Weave registers none of these hooks, so these keys change nothing here.
+Read by the shared runtime for the games it came from (Metroid Prime Remastered's frame-step hooks). Fortune's Weave registers none of these hooks, so these keys change nothing in the game here (`[time] csv` still writes a file with only its header line).
 
 | Section | Key | Default | Environment variable | Read by | Meaning |
 |---|---|---|---|---|---|
