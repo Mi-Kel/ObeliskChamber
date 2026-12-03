@@ -101,6 +101,7 @@ void crowd_remove();
 std::string wide_mode();                             // [fefw] ultrawide: "auto" or "off"
 bool wide_aspect(int w, int h);                      // wider than 16:9 (by more than 1 %)
 void wide_install(uint64_t base, int out_w, int out_h);
+void portrait_install(uint64_t base);                // [fefw] portrait_full (talk portraits wider on wide outputs)
 void wide_remove();
 struct WideInfo {
     bool active = false;

@@ -584,6 +584,7 @@ void res_install(uint64_t base) {
     rt_pool_install();
     read_options(r);
     if (wide_mode() != "off") wide_install(base, r.out_w, r.out_h);   // only an output wider than 16:9 installs anything
+    portrait_install(base);                                              // [fefw] portrait_full (on with ultrawide)
     if (!any_option(r)) return;
     if (config_get_bool("nvn", "dynres", false)) {
         if (r.out_w > 0) nxrt::nvn::backend_dynres_enable(&dynres_apply);
