@@ -675,6 +675,9 @@ void end_run(int code, const char* verdict, const std::string& message) {
         flush_files(s);
         if (s.trace) std::fflush(s.trace);
     }
+    // The process ends with TerminateProcess, which skips the runtime's shutdown: write the sampling profiler's last samples
+    // ([prof] sample_hz / hitch_ms) here. Not on a freeze or crash, where a lock may be held.
+    if (code == 0 || code == 1) nxrt::prof_sampler_stop();
     nxrt::gfx::wait_screenshot_writes();   // shots are written on a worker
     ExitFn fn = s.exit_fn ? s.exit_fn : default_exit;
     fn(code);

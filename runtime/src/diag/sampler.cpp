@@ -99,6 +99,12 @@ void loop() {
         std::this_thread::sleep_until(next);
         next += period;
         if (next < std::chrono::steady_clock::now()) next = std::chrono::steady_clock::now() + period;   // do not catch up after a stall
+        // Write as we go (a run may end without a normal shutdown), on every tick: with [prof] hitch_ms only slow frames reach the
+        // sampling below, so a write there left a slow frame's samples unwritten until the next slow frame came, or forever.
+        if (std::chrono::steady_clock::now() - last_flush > std::chrono::seconds(3)) {
+            flush_samples(s);
+            last_flush = std::chrono::steady_clock::now();
+        }
         uint32_t label = s.label.load(std::memory_order_relaxed);
         if (s.hitch_ms > 0) {           // slow frames only: the frame in progress must be at least hitch_ms old
             uint64_t frames = 0;
@@ -142,10 +148,6 @@ void loop() {
             s.agg[key]++;
             s.total++;
             s.waiting += x.waiting;
-        }
-        if (std::chrono::steady_clock::now() - last_flush > std::chrono::seconds(3)) {   // the run may end without a normal shutdown: write as we go
-            flush_samples(s);
-            last_flush = std::chrono::steady_clock::now();
         }
     }
 }
