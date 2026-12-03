@@ -69,6 +69,7 @@ Switches of ideas that weren't merged (`zero_skip`, `NX_FP_FAST`, `fp_byval`, `c
 | Quality = Handheld (#39) | Draw count unchanged, no fps gain (kept as a player quality option; don't remove it) |
 | Merge back-to-back barrier calls (#260) | `safe`: 25% of calls merged, GPU 5.67 vs 5.63 ms, no gain. `images`: wrong picture (torch-lit dungeon darker). Not merged |
 | Release freed heap pages to Windows (#262) | Saves about 0.75 GB heap in RAM over 2 h, but +50% page faults per load and slower loads; without the trim it saves nothing on a 16 GB PC. Not merged; the switch lives only on branch `claude/release-freed`, kept for an 8 GB test |
+| `[gfx] async_compute` (#253): ASTC transcodes on a second queue | Desktop, save 009, 5 runs a side (Dec 2): mean fps −1.1%, 1% low 63.7 → 69.7 with overlapping ranges (61.8–64.0 vs 63.2–73.7): no clear gain. One of the 5 on-runs showed gray textures for the whole run with nothing in the log; cause unknown. Stays off |
 | Multi-threaded render thread | Rejected: weeks of work, capped by the main thread |
 | ThinLTO for players; flat call table into the SDK | Not possible with zig 0.17; about 0 calls |
 
