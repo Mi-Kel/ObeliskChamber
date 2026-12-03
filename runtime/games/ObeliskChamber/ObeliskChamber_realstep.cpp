@@ -150,7 +150,7 @@ void hook_real_step(::Ctx* c, uint64_t, void* user) {
 void realstep_install(uint64_t base) {
     State& s = st();
     s.base = base;
-    std::string v = config_get_str("fefw", "real_step", "off");
+    std::string v = config_get_str("fefw", "real_step", "move");
     for (char& ch : v) ch = static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch);
     uint32_t mask = 0;
     if (v == "all" || v == "on" || v == "1" || v == "true") {
