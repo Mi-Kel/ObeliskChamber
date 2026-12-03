@@ -113,6 +113,7 @@ the seven keys below. If you change one of them yourself, the menus show **Custo
 | `[fefw] cloth_gravity` | `match` | How gravity and wind on capes and hair are scaled at 60 and 120 fps. `match` keeps hair and capes hanging where they hang at 30 fps. `accel` is the rule up to 0.3.1, where a high ponytail or braid stood up (#160) | Set `accel` only to compare |
 | `[fefw] smooth_step` | on with fps60 / fps120 | Spreads the game's catch-up time over frames | Leave it |
 | `[fefw] cursor_real_time` | `1` | The map cursor keeps its speed when the game runs below its target | Leave it |
+| `[fefw] real_step` | `move` | Units walking, the map camera and other map movement keep their speed when the game runs below its target (e.g. 80 fps with `fps120`), instead of slowing down. `ui` (fades, timers) and `demo` (cutscenes, combat effects) can be added as a comma list, or `all`. Needs Set up after updating | `off` only to compare; add `ui,demo` to try those too |
 | `[nvn] dynres`, `dynres_target`, `dynres_min` | `false`, `0`, `0.7` | Dynamic resolution: lowers the render size in 10 % steps when the frame rate drops below the target. Needs an output size other than Console. F1 > Display | Slower GPUs that hold the target most of the time but dip in busy areas |
 | `[latency] mode` (`controls.ini`) | `off` | NVIDIA Reflex or AMD Anti-Lag 2 | You want lower input delay. Needs a restart |
 
